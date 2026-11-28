@@ -51,3 +51,16 @@ image (Cisco IOS or MikroTik RouterOS, whichever is available).
 - `russh-sftp` is assessed in M3. If it lags on pipelining, implement SFTP v3 framing
   directly on the channel: the protocol is small and the server caps concurrent
   requests, so a naive parallel-transfer design fails regardless of library.
+## Measurements so far
+
+Taken with `cargo test --release -p lintas-ssh --test loopback` against OpenSSH 9.6 on
+loopback, 2026-11-28.
+
+| What | Result | Reading |
+|---|---|---|
+| PTY output throughput | 5.5 MB/s, 60 chunks for 1 MB, largest chunk 23.9 KB | Batching works: ~17 KB per IPC message instead of one per packet. The figure is pty and `seq` limited, not the engine ceiling, so it does not yet answer the 1 Gbps question. |
+| Jump chain | 2 hops connect and run a shell | `direct-tcpip` chaining is correct against real sshd. |
+| Host key policy | unknown refused with fingerprint, TOFU records, changed key refused | The dialog flow the UI needs is available as typed errors. |
+
+Still unmeasured: Tauri IPC round trip, AES-GCM versus ChaCha20 throughput on target
+hardware, and behaviour against a 1 Gbps link. Those need the desktop shell.

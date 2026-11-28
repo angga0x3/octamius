@@ -109,27 +109,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - id: probe
-        name: Detect integration tests
-        run: |
-          if [ -d tests/integration ]; then
-            echo "present=yes" >> "$GITHUB_OUTPUT"
-          else
-            echo "present=no" >> "$GITHUB_OUTPUT"
-            echo "no tests/integration yet, skipping"
-          fi
       - uses: dtolnay/rust-toolchain@stable
-        if: steps.probe.outputs.present == 'yes'
       - uses: Swatinem/rust-cache@v2
-        if: steps.probe.outputs.present == 'yes'
-      - name: Start the SSH fixture
-        if: steps.probe.outputs.present == 'yes'
-        run: docker compose -f tests/fixtures/docker/compose.yaml up -d
-      - if: steps.probe.outputs.present == 'yes'
-        run: cargo test --workspace
-        env:
-          LINTAS_TEST_SSH_HOST: 127.0.0.1
-          LINTAS_TEST_SSH_PORT: "2222"
-      - name: Fixture logs
-        if: failure() && steps.probe.outputs.present == 'yes'
-        run: docker compose -f tests/fixtures/docker/compose.yaml logs
+      # A real sshd, not a mock: most SSH client bugs are misunderstandings of
+      # OpenSSH behaviour, and a mock encodes the same misunderstanding.
+      - name: Start two sshd instances
+        run: sudo tests/fixtures/local-sshd.sh start
+      - name: Export the fixture environment
+        run: sudo tests/fixtures/local-sshd.sh env >> "$GITHUB_ENV"
+      - name: Run the integration tests
+        run: cargo test --release -p lintas-ssh --test loopback -- --nocapture
+      - name: sshd logs on failure
+        if: failure()
+        run: sudo cat /tmp/lintas-sshd/sshd_2222.log /tmp/lintas-sshd/sshd_2223.log || true

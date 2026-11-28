@@ -22,10 +22,18 @@ server in phase 2 instead of a subscription.
 | `lintas-store` (SQLite schema, migrations, host/group/known-host repositories) | Implemented, 21 tests |
 | `lintas-import` (`~/.ssh/config`, PuTTY `.ppk` parse) | Implemented, 24 tests |
 | `lintas-core` (domain types, secret wrapper) | Implemented |
-| `lintas-ssh`, `lintas-sftp`, `lintas-pty`, `lintas-platform` | Contracts only |
+| `lintas-ssh` (russh engine, host key policy, jump chains, batching) | Implemented, 6 tests against a real sshd |
+| `lintas-sftp`, `lintas-pty`, `lintas-platform` | Contracts only |
 | Desktop UI | Not started |
 
-Test suite: 91 tests, `cargo test --workspace`.
+Test suite: 97 unit tests (`cargo test --workspace`) plus 6 integration tests against a
+real OpenSSH server:
+
+```sh
+sudo tests/fixtures/local-sshd.sh start
+eval "$(sudo tests/fixtures/local-sshd.sh env)"
+cargo test -p lintas-ssh --release --test loopback -- --nocapture
+```
 
 ## Build
 

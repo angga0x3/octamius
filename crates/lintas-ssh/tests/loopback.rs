@@ -1,0 +1,381 @@
+//! Integration tests against a real OpenSSH server.
+//!
+//! Skipped unless the fixture environment is present:
+//!
+//! ```text
+//! LINTAS_TEST_SSH_PORT=2222
+//! LINTAS_TEST_SSH_KEY=/path/to/client_ed25519
+//! LINTAS_TEST_SSH_USER=lintastest
+//! LINTAS_TEST_SSH_JUMP_PORT=2223   (optional, for the chain test)
+//! LINTAS_TEST_SSH_HOST=127.0.0.1   (default)
+//! ```
+//!
+//! The point of running against real sshd is that russh's own tests cannot catch
+//! a misunderstanding of OpenSSH behaviour, which is most of what goes wrong with
+//! an SSH client.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use async_trait::async_trait;
+use lintas_ssh::{
+    AuthMaterial, ConnectRequest, Endpoint, Engine, EngineConfig, Hop, HostKeyFingerprint,
+    KnownHostVerdict, KnownHostVerifier, Session, SshError, TerminalSize, UnknownHostPolicy,
+};
+use zeroize::Zeroizing;
+
+struct Fixture {
+    host: String,
+    port: u16,
+    jump_port: Option<u16>,
+    user: String,
+    private_key: Zeroizing<String>,
+}
+
+fn fixture() -> Option<Fixture> {
+    let port = std::env::var("LINTAS_TEST_SSH_PORT").ok()?.parse().ok()?;
+    let key_path = std::env::var("LINTAS_TEST_SSH_KEY").ok()?;
+    let private_key = std::fs::read_to_string(&key_path).ok()?;
+    Some(Fixture {
+        host: std::env::var("LINTAS_TEST_SSH_HOST").unwrap_or_else(|_| "127.0.0.1".into()),
+        port,
+        jump_port: std::env::var("LINTAS_TEST_SSH_JUMP_PORT")
+            .ok()
+            .and_then(|p| p.parse().ok()),
+        user: std::env::var("LINTAS_TEST_SSH_USER").unwrap_or_else(|_| "lintastest".into()),
+        private_key: Zeroizing::new(private_key),
+    })
+}
+
+macro_rules! fixture_or_skip {
+    () => {
+        match fixture() {
+            Some(fixture) => fixture,
+            None => {
+                eprintln!("skipping: set LINTAS_TEST_SSH_PORT and LINTAS_TEST_SSH_KEY");
+                return;
+            }
+        }
+    };
+}
+
+/// Behaves like the real known_hosts store: unknown first, then match, then
+/// changed when the fingerprint moves.
+#[derive(Default)]
+struct MemoryVerifier {
+    entries: Mutex<HashMap<(String, u16, String), String>>,
+}
+
+impl MemoryVerifier {
+    fn entries(&self) -> usize {
+        self.entries.lock().unwrap().len()
+    }
+}
+
+#[async_trait]
+impl KnownHostVerifier for MemoryVerifier {
+    async fn check(
+        &self,
+        host: &str,
+        port: u16,
+        presented: &HostKeyFingerprint,
+    ) -> Result<KnownHostVerdict, SshError> {
+        let key = (host.to_string(), port, presented.key_type.clone());
+        let stored = self.entries.lock().unwrap().get(&key).cloned();
+        Ok(match stored {
+            None => KnownHostVerdict::Unknown {
+                presented: presented.clone(),
+            },
+            Some(sha) if sha == presented.sha256 => KnownHostVerdict::Match,
+            Some(sha) => KnownHostVerdict::Changed {
+                presented: presented.clone(),
+                stored: HostKeyFingerprint {
+                    key_type: presented.key_type.clone(),
+                    sha256: sha,
+                },
+            },
+        })
+    }
+
+    async fn accept(
+        &self,
+        host: &str,
+        port: u16,
+        presented: &HostKeyFingerprint,
+    ) -> Result<(), SshError> {
+        self.entries.lock().unwrap().insert(
+            (host.to_string(), port, presented.key_type.clone()),
+            presented.sha256.clone(),
+        );
+        Ok(())
+    }
+}
+
+/// Always reports the key as changed, to exercise the interception path.
+struct ChangedVerifier;
+
+#[async_trait]
+impl KnownHostVerifier for ChangedVerifier {
+    async fn check(
+        &self,
+        _host: &str,
+        _port: u16,
+        presented: &HostKeyFingerprint,
+    ) -> Result<KnownHostVerdict, SshError> {
+        Ok(KnownHostVerdict::Changed {
+            presented: presented.clone(),
+            stored: HostKeyFingerprint {
+                key_type: presented.key_type.clone(),
+                sha256: "SHA256:stored-key-on-record".into(),
+            },
+        })
+    }
+
+    async fn accept(
+        &self,
+        _host: &str,
+        _port: u16,
+        _presented: &HostKeyFingerprint,
+    ) -> Result<(), SshError> {
+        Ok(())
+    }
+}
+
+fn hop(fixture: &Fixture, port: u16) -> Hop {
+    Hop {
+        endpoint: Endpoint {
+            hostname: fixture.host.clone(),
+            port,
+            username: fixture.user.clone(),
+        },
+        auth: AuthMaterial::Key {
+            private_key: fixture.private_key.clone(),
+        },
+    }
+}
+
+fn single(fixture: &Fixture) -> ConnectRequest {
+    ConnectRequest {
+        hops: vec![hop(fixture, fixture.port)],
+        terminal: TerminalSize {
+            cols: 100,
+            rows: 30,
+        },
+    }
+}
+
+fn engine(verifier: Arc<dyn KnownHostVerifier>, policy: UnknownHostPolicy) -> Engine {
+    Engine::new(
+        verifier,
+        EngineConfig {
+            unknown_host_policy: policy,
+            ..EngineConfig::default()
+        },
+    )
+}
+
+async fn read_until(session: &mut Session, needle: &str, budget: Duration) -> String {
+    let deadline = Instant::now() + budget;
+    let mut collected = String::new();
+    while Instant::now() < deadline {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        match tokio::time::timeout(remaining, session.recv()).await {
+            Ok(Some(chunk)) => {
+                collected.push_str(&String::from_utf8_lossy(&chunk));
+                if collected.contains(needle) {
+                    return collected;
+                }
+            }
+            Ok(None) => break,
+            Err(_) => break,
+        }
+    }
+    panic!("did not see {needle:?} within the budget, got: {collected:?}");
+}
+
+#[tokio::test]
+async fn unknown_host_key_is_refused_with_the_fingerprint() {
+    let fixture = fixture_or_skip!();
+    let engine = engine(
+        Arc::new(MemoryVerifier::default()),
+        UnknownHostPolicy::Reject,
+    );
+
+    let error = engine
+        .connect(single(&fixture))
+        .await
+        .err()
+        .expect("an unknown host key must abort the connection");
+    match error {
+        SshError::HostKeyUnknown { presented } => {
+            assert_eq!(presented.key_type, "ssh-ed25519");
+            assert!(
+                presented.sha256.starts_with("SHA256:"),
+                "got {}",
+                presented.sha256
+            );
+        }
+        other => panic!("expected HostKeyUnknown, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn trust_on_first_use_records_the_key_and_matches_next_time() {
+    let fixture = fixture_or_skip!();
+    let memory = Arc::new(MemoryVerifier::default());
+    let verifier: Arc<dyn KnownHostVerifier> = memory.clone();
+
+    let connection = engine(Arc::clone(&verifier), UnknownHostPolicy::TrustOnFirstUse)
+        .connect(single(&fixture))
+        .await
+        .expect("first connection should be trusted");
+    connection.close().await;
+    assert_eq!(memory.entries(), 1);
+
+    // Second connection with the strict policy: the stored key must match.
+    engine(verifier, UnknownHostPolicy::Reject)
+        .connect(single(&fixture))
+        .await
+        .expect("second connection should match the recorded key");
+}
+
+#[tokio::test]
+async fn a_changed_host_key_is_refused() {
+    let fixture = fixture_or_skip!();
+    let engine = engine(
+        Arc::new(ChangedVerifier),
+        UnknownHostPolicy::TrustOnFirstUse,
+    );
+
+    let error = engine
+        .connect(single(&fixture))
+        .await
+        .err()
+        .expect("a changed host key must abort the connection");
+    match error {
+        SshError::HostKeyChanged { presented, stored } => {
+            assert_eq!(stored.sha256, "SHA256:stored-key-on-record");
+            assert!(presented.sha256.starts_with("SHA256:"));
+        }
+        other => panic!("expected HostKeyChanged, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_pty_session_runs_a_command() {
+    let fixture = fixture_or_skip!();
+    let engine = engine(
+        Arc::new(MemoryVerifier::default()),
+        UnknownHostPolicy::TrustOnFirstUse,
+    );
+    let connection = engine.connect(single(&fixture)).await.unwrap();
+    let mut session = connection.open_shell(None).await.unwrap();
+
+    session.write(b"printf 'MARK-%s\\n' 4242\r").await.unwrap();
+    let output = read_until(&mut session, "MARK-4242", Duration::from_secs(10)).await;
+    assert!(output.contains("MARK-4242"));
+
+    // Resize must not break the session.
+    session
+        .resize(TerminalSize {
+            cols: 132,
+            rows: 43,
+        })
+        .await
+        .unwrap();
+    session
+        .write(b"printf 'AFTER-%s\\n' resize\r")
+        .await
+        .unwrap();
+    read_until(&mut session, "AFTER-resize", Duration::from_secs(10)).await;
+
+    session.close().await;
+    connection.close().await;
+}
+
+#[tokio::test]
+async fn a_jump_chain_reaches_the_second_server() {
+    let fixture = fixture_or_skip!();
+    let Some(jump_port) = fixture.jump_port else {
+        eprintln!("skipping: LINTAS_TEST_SSH_JUMP_PORT is not set");
+        return;
+    };
+
+    let engine = engine(
+        Arc::new(MemoryVerifier::default()),
+        UnknownHostPolicy::TrustOnFirstUse,
+    );
+    let request = ConnectRequest {
+        hops: vec![hop(&fixture, jump_port), hop(&fixture, fixture.port)],
+        terminal: TerminalSize::default(),
+    };
+
+    let connection = engine.connect(request).await.expect("chain should connect");
+    let mut session = connection.open_shell(None).await.unwrap();
+    session.write(b"printf 'JUMP-%s\\n' ok\r").await.unwrap();
+    let output = read_until(&mut session, "JUMP-ok", Duration::from_secs(10)).await;
+    assert!(output.contains("JUMP-ok"));
+    session.close().await;
+    connection.close().await;
+}
+
+#[tokio::test]
+async fn bulk_output_is_batched_and_fast_enough() {
+    let fixture = fixture_or_skip!();
+    let engine = engine(
+        Arc::new(MemoryVerifier::default()),
+        UnknownHostPolicy::TrustOnFirstUse,
+    );
+    let connection = engine.connect(single(&fixture)).await.unwrap();
+    let mut session = connection.open_shell(None).await.unwrap();
+
+    // Roughly 1.4 MB of shell output through a pty.
+    let started = Instant::now();
+    session
+        .write(b"seq 1 200000 | tail -200000\r")
+        .await
+        .unwrap();
+
+    let mut bytes = 0usize;
+    let mut chunks = 0usize;
+    let mut largest = 0usize;
+    let budget = Duration::from_secs(20);
+    let deadline = Instant::now() + budget;
+    while Instant::now() < deadline {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        match tokio::time::timeout(remaining, session.recv()).await {
+            Ok(Some(chunk)) => {
+                bytes += chunk.len();
+                chunks += 1;
+                largest = largest.max(chunk.len());
+                if bytes > 1_000_000 {
+                    break;
+                }
+            }
+            _ => break,
+        }
+    }
+    let elapsed = started.elapsed();
+
+    assert!(bytes > 1_000_000, "only received {bytes} bytes");
+    let throughput = bytes as f64 / elapsed.as_secs_f64();
+    eprintln!(
+        "throughput: {:.1} MB/s, {chunks} chunks, largest {} bytes",
+        throughput / 1_000_000.0,
+        largest
+    );
+    // Coalescing must actually coalesce: 1 MB in one-packet chunks would be
+    // thousands of messages.
+    assert!(
+        chunks < bytes / 512,
+        "{chunks} chunks for {bytes} bytes is not batched"
+    );
+    assert!(
+        largest <= 64 * 1024,
+        "chunk of {largest} bytes is too large"
+    );
+
+    session.close().await;
+    connection.close().await;
+}

@@ -1,25 +1,36 @@
-//! SSH engine contract.
+//! SSH engine on top of `russh`.
 //!
-//! M0 ships the interfaces, not the transport. The `russh` implementation lands
-//! in M1 behind these types so the session manager, the IPC layer and the tests
-//! can be written without waiting for the engine.
+//! The engine owns four things `russh` leaves to the application:
 //!
-//! Known gaps in `russh` that this layer has to fill itself, tracked in
-//! `docs/adr/0002-ssh-engine-russh.md`:
-//!   * known_hosts storage and verification (none upstream)
-//!   * ProxyJump chaining via `direct-tcpip` + `connect_stream`
-//!   * agent forwarding (`auth-agent-req@openssh.com`)
-//!   * X11 forwarding (not planned for v1)
+//! 1. **Host key policy.** The verification callback is async, so it can consult
+//!    the known hosts store directly. An unknown or changed key aborts the
+//!    connection with a typed error carrying the fingerprint, which is what the
+//!    UI needs to show a dialog and then reconnect after the user decides.
+//! 2. **Jump chains.** Each hop is a real SSH connection; the next hop rides a
+//!    `direct-tcpip` channel through it. Earlier handles are kept alive because
+//!    dropping one tears down the transport underneath.
+//! 3. **Output batching.** Terminal data is coalesced to 8 ms or 16 KiB before
+//!    it crosses the IPC boundary, and the send is awaited, so a slow consumer
+//!    stops the read loop and the SSH window closes instead of memory growing.
+//! 4. **Credential lifetime.** `AuthMaterial` is consumed by one connection
+//!    attempt and dropped afterwards.
+
+pub mod batch;
+mod engine;
+
+pub use batch::{BatchPolicy, Batcher};
+pub use engine::{Connection, Engine, EngineConfig, Session, TerminalSize, UnknownHostPolicy};
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use zeroize::Zeroizing;
 
+/// What the server presented, in the shape OpenSSH prints.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostKeyFingerprint {
     pub key_type: String,
-    /// `SHA256:base64` without padding, the format OpenSSH prints.
+    /// `SHA256:base64` without padding.
     pub sha256: String,
 }
 
@@ -29,8 +40,7 @@ pub enum KnownHostVerdict {
     Unknown {
         presented: HostKeyFingerprint,
     },
-    /// The server offered a different key than the one on file. Never
-    /// auto-accept: this is the exact shape of an interception.
+    /// The server offered a different key than the one on file.
     Changed {
         presented: HostKeyFingerprint,
         stored: HostKeyFingerprint,
@@ -45,6 +55,7 @@ pub trait KnownHostVerifier: Send + Sync {
         port: u16,
         presented: &HostKeyFingerprint,
     ) -> Result<KnownHostVerdict, SshError>;
+
     async fn accept(
         &self,
         host: &str,
@@ -53,109 +64,151 @@ pub trait KnownHostVerifier: Send + Sync {
     ) -> Result<(), SshError>;
 }
 
-/// Credentials resolved from the vault, valid for one connection attempt.
-///
-/// `Zeroizing` because the whole point is to hand this across crate boundaries
-/// as briefly as possible.
-pub enum Credentials {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Endpoint {
+    pub hostname: String,
+    pub port: u16,
+    pub username: String,
+}
+
+/// Authentication material for one hop. Consumed, not cloned.
+pub enum AuthMaterial {
     Password(Zeroizing<String>),
+    /// OpenSSH format, unencrypted. Passphrase-protected keys and PPK
+    /// conversion are handled by the keychain work in M2.
     Key {
         private_key: Zeroizing<String>,
-        passphrase: Option<Zeroizing<String>>,
     },
     Agent,
     KeyboardInteractive,
 }
 
-impl std::fmt::Debug for Credentials {
+impl std::fmt::Debug for AuthMaterial {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Password(_) => f.write_str("Credentials::Password(<redacted>)"),
-            Self::Key { .. } => f.write_str("Credentials::Key(<redacted>)"),
-            Self::Agent => f.write_str("Credentials::Agent"),
-            Self::KeyboardInteractive => f.write_str("Credentials::KeyboardInteractive"),
+            Self::Password(_) => f.write_str("AuthMaterial::Password(<redacted>)"),
+            Self::Key { .. } => f.write_str("AuthMaterial::Key(<redacted>)"),
+            Self::Agent => f.write_str("AuthMaterial::Agent"),
+            Self::KeyboardInteractive => f.write_str("AuthMaterial::KeyboardInteractive"),
         }
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ConnectTarget {
-    pub hostname: String,
-    pub port: u16,
-    pub username: String,
-    /// Ordered ProxyJump chain, first hop first.
-    pub jump_chain: Vec<ConnectTarget>,
+pub struct Hop {
+    pub endpoint: Endpoint,
+    pub auth: AuthMaterial,
 }
 
-#[derive(Debug, Error)]
+/// A chain of hops, destination last. A single host is a chain of one.
+pub struct ConnectRequest {
+    pub hops: Vec<Hop>,
+    pub terminal: TerminalSize,
+}
+
+impl std::fmt::Debug for ConnectRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConnectRequest")
+            .field(
+                "hops",
+                &self.hops.iter().map(|h| &h.endpoint).collect::<Vec<_>>(),
+            )
+            .field("terminal", &self.terminal)
+            .finish()
+    }
+}
+
+impl ConnectRequest {
+    pub fn validate(&self) -> Result<(), SshError> {
+        if self.hops.is_empty() {
+            return Err(SshError::Invalid("connection needs at least one hop"));
+        }
+        if self.hops.len() > 8 {
+            return Err(SshError::Invalid("jump chains are capped at 8 hops"));
+        }
+        for hop in &self.hops {
+            if hop.endpoint.hostname.trim().is_empty() {
+                return Err(SshError::Invalid("hop hostname is empty"));
+            }
+            if hop.endpoint.username.trim().is_empty() {
+                return Err(SshError::Invalid("hop username is empty"));
+            }
+            if hop.endpoint.port == 0 {
+                return Err(SshError::Invalid("hop port must not be zero"));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Error)]
 pub enum SshError {
-    #[error("host key verification failed")]
-    HostKeyRejected,
+    #[error("host key is not known")]
+    HostKeyUnknown { presented: HostKeyFingerprint },
+    #[error("host key changed")]
+    HostKeyChanged {
+        presented: HostKeyFingerprint,
+        stored: HostKeyFingerprint,
+    },
     #[error("authentication failed")]
     AuthFailed,
     #[error("connection failed: {0}")]
     Connect(String),
     #[error("channel closed")]
     ChannelClosed,
+    #[error("invalid input: {0}")]
+    Invalid(&'static str),
     #[error("unsupported: {0}")]
     Unsupported(&'static str),
 }
 
-#[async_trait]
-pub trait SshEngine: Send + Sync {
-    async fn connect(
-        &self,
-        target: &ConnectTarget,
-        credentials: Credentials,
-    ) -> Result<Box<dyn SshSession>, SshError>;
-}
-
-#[async_trait]
-pub trait SshSession: Send {
-    async fn write(&mut self, data: &[u8]) -> Result<(), SshError>;
-    async fn resize(&mut self, cols: u16, rows: u16) -> Result<(), SshError>;
-    async fn take_output(&mut self) -> Result<tokio::sync::mpsc::Receiver<Vec<u8>>, SshError>;
-    /// Opens a `direct-tcpip` channel, used by both port forwarding and the
-    /// next hop of a jump chain.
-    async fn open_direct_tcpip(
-        &mut self,
-        target: &str,
-        port: u16,
-    ) -> Result<Box<dyn TunnelStream>, SshError>;
-    async fn close(&mut self) -> Result<(), SshError>;
-}
-
-#[async_trait]
-pub trait TunnelStream: Send {
-    async fn read(&mut self, buf: &mut [u8]) -> Result<usize, SshError>;
-    async fn write(&mut self, data: &[u8]) -> Result<(), SshError>;
-    async fn shutdown(&mut self) -> Result<(), SshError>;
-}
-
-/// Detects the classic "the connection dropped" states so the UI can offer
-/// reconnect instead of a frozen tab.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ConnectionState {
-    Connecting,
-    Authenticating,
-    Ready,
-    /// Keepalive missed; the session may still recover within the grace window.
-    Degraded,
-    Closed,
+impl From<russh::Error> for SshError {
+    fn from(error: russh::Error) -> Self {
+        SshError::Connect(error.to_string())
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn hop(host: &str) -> Hop {
+        Hop {
+            endpoint: Endpoint {
+                hostname: host.into(),
+                port: 22,
+                username: "ops".into(),
+            },
+            auth: AuthMaterial::Agent,
+        }
+    }
+
     #[test]
-    fn credentials_never_debug_as_plaintext() {
-        let credentials = Credentials::Key {
+    fn auth_material_never_prints_secrets() {
+        let password = AuthMaterial::Password(Zeroizing::new("hunter2".to_string()));
+        let key = AuthMaterial::Key {
             private_key: Zeroizing::new("-----BEGIN OPENSSH PRIVATE KEY-----".to_string()),
-            passphrase: Some(Zeroizing::new("hunter2".to_string())),
         };
-        let rendered = format!("{credentials:?}");
-        assert!(rendered.contains("redacted"));
-        assert!(!rendered.contains("hunter2"));
+        assert!(!format!("{password:?}").contains("hunter2"));
+        assert!(!format!("{key:?}").contains("BEGIN OPENSSH"));
+    }
+
+    #[test]
+    fn request_validation_rejects_empty_chains() {
+        let request = ConnectRequest {
+            hops: Vec::new(),
+            terminal: TerminalSize::default(),
+        };
+        assert!(request.validate().is_err());
+    }
+
+    #[test]
+    fn request_validation_rejects_empty_usernames() {
+        let mut h = hop("db.internal");
+        h.endpoint.username = "  ".into();
+        let request = ConnectRequest {
+            hops: vec![h],
+            terminal: TerminalSize::default(),
+        };
+        assert!(request.validate().is_err());
     }
 }

@@ -1,4 +1,15 @@
-# SSH test fixture
+# SSH test fixtures
+
+Two options. `local-sshd.sh` is what CI uses: two sshd instances on loopback,
+no container runtime needed, and it creates the test user for you.
+
+```sh
+sudo tests/fixtures/local-sshd.sh start
+eval "$(sudo tests/fixtures/local-sshd.sh env)"
+sudo tests/fixtures/local-sshd.sh stop
+```
+
+The compose file below is the alternative when Docker is available.
 
 A real OpenSSH server for integration tests. Two containers: `sshd` on
 `127.0.0.1:2222`, and `sshd-inner` reachable only from the fixture network, so a jump

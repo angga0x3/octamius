@@ -5,11 +5,16 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "SSH engine contract: credentials, host key verification, jump chains"
+description = "SSH engine on russh: host key policy, jump chains, PTY sessions, batching"
 
 [dependencies]
 async-trait.workspace = true
+russh.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+tracing.workspace = true
 zeroize.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
