@@ -24,7 +24,9 @@ export function Sidebar() {
   const toast = useStore((state) => state.toast);
   const lock = useStore((state) => state.lock);
 
-  const sessions = tabs.filter((tab) => tab.kind === "plan");
+  const sessions = tabs.filter((tab) => tab.kind !== "home");
+  const shells = useStore((state) => state.shells);
+  const openLocalTab = useStore((state) => state.openLocalTab);
 
   return (
     <aside className="side">
@@ -111,7 +113,7 @@ export function Sidebar() {
         </div>
         {sessions.length === 0 ? (
           <div className="empty-s">
-            Belum ada sesi. Pilih host, lalu tekan Enter untuk membuka rencana koneksi.
+            Belum ada sesi. Pilih host, lalu buka rencana koneksi untuk menyambung.
           </div>
         ) : (
           sessions.map((tab) => (
@@ -122,12 +124,40 @@ export function Sidebar() {
               onClick={() => activateTab(tab.id)}
             >
               <span
-                className="dot"
-                style={{ ["--c" as string]: tab.color }}
+                className={`dot ${tab.status === "online" ? "live" : ""}`}
+                style={{
+                  ["--c" as string]:
+                    tab.status === "closed" || tab.status === "error"
+                      ? "var(--flare)"
+                      : tab.status === "connecting"
+                        ? "var(--amber)"
+                        : tab.color,
+                }}
                 aria-hidden="true"
               />
               <span className="nm">{tab.title}</span>
-              <span className="cnt">rencana</span>
+              <span className="cnt">
+                {tab.kind === "plan" ? "rencana" : tab.status === "online" ? "aktif" : tab.status}
+              </span>
+            </button>
+          ))
+        )}
+      </div>
+
+      <div className="sec">
+        <div className="lbl">Terminal lokal</div>
+        {shells.length === 0 ? (
+          <div className="empty-s">Tidak ada shell terdeteksi.</div>
+        ) : (
+          shells.slice(0, 5).map((profile) => (
+            <button
+              key={profile.id}
+              className="nav"
+              onClick={() => openLocalTab(profile)}
+              title={profile.program}
+            >
+              <span className="bar" style={{ ["--c" as string]: "var(--cyan)" }} aria-hidden="true" />
+              <span className="nm">{profile.label}</span>
             </button>
           ))
         )}

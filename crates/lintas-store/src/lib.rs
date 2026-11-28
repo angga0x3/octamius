@@ -16,3 +16,6 @@ pub use error::{Result, StoreError};
 pub use repo::hosts::{HostFilter, HostRepo};
 pub use repo::known_hosts::KnownHostRepo;
 pub use repo::vault_keys::{StoredVaultKey, VaultKeyRepo};
+/// Re-exported so downstream crates do not need to depend on sqlx directly and
+/// cannot end up on a different version of it.
+pub use sqlx::SqlitePool;

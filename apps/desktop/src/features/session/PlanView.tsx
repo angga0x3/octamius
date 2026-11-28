@@ -8,6 +8,7 @@ export function PlanView({ hostId }: { hostId: string }) {
   const hosts = useStore((state) => state.hosts);
   const groups = useStore((state) => state.groups);
   const toast = useStore((state) => state.toast);
+  const openSessionTab = useStore((state) => state.openSessionTab);
   const host = hostById(hosts, hostId);
 
   if (!host) {
@@ -125,14 +126,29 @@ export function PlanView({ hostId }: { hostId: string }) {
           </div>
         </div>
 
-        <div className="note" style={{ marginTop: 26, alignItems: "flex-start" }}>
-          <Terminal size={18} aria-hidden="true" style={{ color: "var(--acc)", marginTop: 1 }} />
-          <div style={{ lineHeight: 1.6 }}>
-            <b>Terminal belum tersambung ke antarmuka.</b> Engine SSH sudah ada di Rust dan diuji
-            terhadap OpenSSH sungguhan, tetapi jembatan sesi (IPC, PTY, xterm.js) baru masuk
-            milestone berikutnya. Sampai itu selesai, gunakan perintah di atas untuk bekerja hari
-            ini.
-          </div>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 26 }}>
+          <button className="btn pri lg" onClick={() => openSessionTab(host.id)}>
+            <Terminal size={16} aria-hidden="true" />
+            Sambungkan
+          </button>
+          <button
+            className="btn lg"
+            onClick={() => {
+              void navigator.clipboard
+                .writeText(command)
+                .then(() => toast("info", "Perintah disalin."))
+                .catch(() => toast("warn", "Clipboard tidak tersedia."));
+            }}
+          >
+            <Copy size={15} aria-hidden="true" />
+            Salin perintah
+          </button>
+          <span className="mono" style={{ marginLeft: "auto", fontSize: 11, color: "var(--bone-3)" }}>
+            {AUTH_LABEL[host.authMethod]}
+            {host.authMethod === "password" || host.authMethod === "prompt"
+              ? " · password ditanyakan saat koneksi"
+              : " · menunggu modul keychain (M2)"}
+          </span>
         </div>
       </div>
     </div>

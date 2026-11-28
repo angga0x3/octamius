@@ -93,6 +93,7 @@ impl KnownHostVerifier for MemoryVerifier {
                 stored: HostKeyFingerprint {
                     key_type: presented.key_type.clone(),
                     sha256: sha,
+                    public_key: String::new(),
                 },
             },
         })
@@ -128,6 +129,7 @@ impl KnownHostVerifier for ChangedVerifier {
             stored: HostKeyFingerprint {
                 key_type: presented.key_type.clone(),
                 sha256: "SHA256:stored-key-on-record".into(),
+                public_key: String::new(),
             },
         })
     }

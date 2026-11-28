@@ -1,7 +1,6 @@
 """Browser smoke test for the UI shell.
 
-Runs against a built bundle served over HTTP, exercising the lock, hosts, map, palette,
-plan, forms and settings. Requires `playwright` (Python) with Chromium.
+Requires playwright (Python) with Chromium:
 
     pnpm --filter @lintas/desktop build
     (cd apps/desktop/dist && python3 -m http.server 4173 &)
@@ -132,6 +131,20 @@ with sync_playwright() as p:
     accent = page.evaluate("getComputedStyle(document.documentElement).getPropertyValue('--acc').trim()")
     step("accent switch applies", accent == "#5ee0ff", accent)
     page.screenshot(path="shots/08-settings-cyan.png")
+
+    # local terminal through the session layer (demo shell in the dev bridge)
+    page.locator(".side .nav", has_text="Demo shell").first.click()
+    page.wait_for_selector(".termhost .xterm", timeout=5000)
+    page.wait_for_timeout(800)
+    page.keyboard.type("help")
+    page.keyboard.press("Enter")
+    page.wait_for_timeout(400)
+    status = page.locator(".statusbar").inner_text()
+    step("local session reaches online", "online" in status, status.replace("\n", " "))
+    step("terminal canvas mounted", page.locator(".termhost .xterm-screen").count() == 1)
+    page.screenshot(path="shots/10-terminal.png")
+    page.locator(".tab .tx").last.click()
+    page.wait_for_timeout(200)
 
     # lock again
     page.keyboard.press("Control+Shift+L")

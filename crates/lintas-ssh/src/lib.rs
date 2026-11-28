@@ -19,7 +19,9 @@ pub mod batch;
 mod engine;
 
 pub use batch::{BatchPolicy, Batcher};
-pub use engine::{Connection, Engine, EngineConfig, Session, TerminalSize, UnknownHostPolicy};
+pub use engine::{
+    Connection, Engine, EngineConfig, Session, SessionWriter, TerminalSize, UnknownHostPolicy,
+};
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -32,6 +34,10 @@ pub struct HostKeyFingerprint {
     pub key_type: String,
     /// `SHA256:base64` without padding.
     pub sha256: String,
+    /// The OpenSSH one-line form (`ssh-ed25519 AAAA... `) with no comment, so it
+    /// can be written into known_hosts and compared with what `ssh-keygen -lf`
+    /// prints on the server.
+    pub public_key: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

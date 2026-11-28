@@ -268,6 +268,48 @@ impl Session {
         self.output
     }
 
+    /// Splits the session so a caller can read and write concurrently. Reading
+    /// borrows `&mut` while writing borrows `&`, which cannot both live inside one
+    /// `select!` on the same value.
+    pub fn split(self) -> (SessionWriter, mpsc::Receiver<Vec<u8>>) {
+        (
+            SessionWriter {
+                writer: self.writer,
+                pump: self.pump,
+            },
+            self.output,
+        )
+    }
+
+    pub async fn close(self) {
+        let _ = self.writer.eof().await;
+        let _ = self.writer.close().await;
+        self.pump.abort();
+    }
+}
+
+/// The write half of a session: input, resize and close.
+pub struct SessionWriter {
+    writer: ChannelWriteHalf<client::Msg>,
+    pump: JoinHandle<()>,
+}
+
+impl SessionWriter {
+    pub async fn write(&self, data: &[u8]) -> Result<(), SshError> {
+        self.writer
+            .data(data)
+            .await
+            .map_err(|_| SshError::ChannelClosed)
+    }
+
+    pub async fn resize(&self, size: TerminalSize) -> Result<(), SshError> {
+        let size = size.clamped();
+        self.writer
+            .window_change(size.cols, size.rows, 0, 0)
+            .await
+            .map_err(|_| SshError::ChannelClosed)
+    }
+
     pub async fn close(self) {
         let _ = self.writer.eof().await;
         let _ = self.writer.close().await;
@@ -405,6 +447,10 @@ impl client::Handler for ClientHandler {
         let presented = HostKeyFingerprint {
             key_type: public.algorithm().as_str().to_string(),
             sha256: public.fingerprint(HashAlg::Sha256).to_string(),
+            public_key: public
+                .to_openssh()
+                .map(|line| line.trim().to_string())
+                .unwrap_or_default(),
         };
 
         match self

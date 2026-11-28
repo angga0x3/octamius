@@ -13,7 +13,19 @@ export function StatusBar() {
   const host = tab?.kind === "plan" ? hostById(hosts, tab.hostId) : undefined;
 
   let middle = <span className="d">tidak ada sesi aktif</span>;
-  if (view !== "hosts" && activeTabId === "home") {
+  if (tab?.kind === "session") {
+    middle = (
+      <>
+        <span>{tab.title}</span>
+        <span className="d">
+          {tab.sessionKind === "local" ? "terminal lokal · ConPTY" : "SSH · russh"}
+        </span>
+        <span style={{ color: tab.status === "online" ? "var(--acc)" : "var(--amber)" }}>
+          {tab.status}
+        </span>
+      </>
+    );
+  } else if (view !== "hosts" && activeTabId === "home") {
     middle = <span className="d">modul {view}</span>;
   } else if (host) {
     middle = (

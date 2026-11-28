@@ -9,6 +9,8 @@ description = "Local shell sessions: profiles, sizing, and the PTY session contr
 
 [dependencies]
 async-trait.workspace = true
+portable-pty = "0.9"
 serde.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+tracing.workspace = true

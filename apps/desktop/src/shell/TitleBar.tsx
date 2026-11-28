@@ -69,7 +69,18 @@ export function TitleBar() {
             {tab.kind === "home" ? (
               <SquaresFour size={15} aria-hidden="true" />
             ) : (
-              <span className="dot" style={{ ["--c" as string]: tab.color }} aria-hidden="true" />
+              <span
+                className={`dot ${tab.status === "online" ? "live" : ""}`}
+                style={{
+                  ["--c" as string]:
+                    tab.status === "closed" || tab.status === "error"
+                      ? "var(--flare)"
+                      : tab.status === "connecting"
+                        ? "var(--amber)"
+                        : tab.color,
+                }}
+                aria-hidden="true"
+              />
             )}
             {tab.kind === "home" ? (
               <span className="hidden">Beranda</span>

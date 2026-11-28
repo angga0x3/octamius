@@ -1,6 +1,7 @@
 import { create } from "zustand";
 
 import { api, IpcError, IS_TAURI } from "./lib/ipc";
+import { listShells, type ShellProfile } from "./lib/session";
 import type { GroupDto, GroupInput, HostDto, HostInput } from "./lib/types";
 import { applyAccent, applyTheme } from "./theme";
 
@@ -9,12 +10,17 @@ export type Mode = "board" | "map";
 export type Status = "loading" | "locked" | "uninitialised" | "unlocked";
 export type ToastKind = "ok" | "info" | "warn" | "err";
 
+export type SessionStatus = "connecting" | "online" | "closed" | "error";
+
 export interface Tab {
   id: string;
-  kind: "home" | "plan";
+  kind: "home" | "plan" | "session";
   hostId?: string;
+  sessionKind?: "ssh" | "local";
+  profileId?: string;
   title: string;
   color: string;
+  status?: SessionStatus;
 }
 
 export interface Toast {
@@ -46,6 +52,7 @@ interface AppState {
   activeTabId: string;
   theme: string;
   accent: string;
+  shells: ShellProfile[];
   toasts: Toast[];
   busy: boolean;
 
@@ -70,6 +77,10 @@ interface AppState {
   openPlan: (hostId: string) => void;
   activateTab: (id: string) => void;
   closeTab: (id: string) => void;
+  loadShells: () => Promise<void>;
+  openSessionTab: (hostId: string) => void;
+  openLocalTab: (profile: ShellProfile) => void;
+  setTabStatus: (id: string, status: SessionStatus) => void;
   setTheme: (name: string) => void;
   setAccent: (name: string) => void;
   toast: (kind: ToastKind, text: string) => void;
@@ -102,6 +113,7 @@ export const useStore = create<AppState>()((set, get) => ({
   activeTabId: "home",
   theme: "Ink",
   accent: "lime",
+  shells: [],
   toasts: [],
   busy: false,
 
@@ -250,6 +262,51 @@ export const useStore = create<AppState>()((set, get) => ({
         activeTabId: state.activeTabId === id ? fallback.id : state.activeTabId,
       };
     }),
+
+  loadShells: async () => {
+    try {
+      const shells = await listShells();
+      set({ shells });
+    } catch (error) {
+      set({ shells: [] });
+      get().toast("warn", message(error));
+    }
+  },
+
+  openSessionTab: (hostId) => {
+    const host = get().hosts.find((row) => row.id === hostId);
+    if (!host) return;
+    const group = get().groups.find((row) => row.id === host.groupId);
+    const tab: Tab = {
+      id: `sess-${crypto.randomUUID()}`,
+      kind: "session",
+      sessionKind: "ssh",
+      hostId,
+      title: host.label,
+      color: group?.color ?? "var(--acc)",
+      status: "connecting",
+    };
+    set((state) => ({ tabs: [...state.tabs, tab], activeTabId: tab.id }));
+  },
+
+  openLocalTab: (profile) => {
+    const tab: Tab = {
+      id: `sess-${crypto.randomUUID()}`,
+      kind: "session",
+      sessionKind: "local",
+      profileId: profile.id,
+      title: profile.label,
+      color: "var(--cyan)",
+      status: "connecting",
+    };
+    set((state) => ({ tabs: [...state.tabs, tab], activeTabId: tab.id }));
+  },
+
+  setTabStatus: (id, status) => {
+    set((state) => ({
+      tabs: state.tabs.map((tab) => (tab.id === id ? { ...tab, status } : tab)),
+    }));
+  },
 
   setTheme: (name) => {
     applyTheme(name);

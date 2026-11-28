@@ -49,6 +49,14 @@ export interface CreatedVault {
   recoveryPhrase: string;
 }
 
+/** What the server presented during key exchange. `publicKey` is the OpenSSH
+ * one-line form, so it can be written to known_hosts verbatim. */
+export interface HostKeyInfo {
+  keyType: string;
+  sha256: string;
+  publicKey: string;
+}
+
 export const AUTH_LABEL: Record<AuthMethod, string> = {
   password: "Password",
   key: "SSH key",

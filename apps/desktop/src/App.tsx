@@ -8,6 +8,8 @@ import { HostForm } from "./features/hosts/HostForm";
 import { HostsView } from "./features/hosts/HostsView";
 import { LineForm } from "./features/hosts/LineForm";
 import { PlanView } from "./features/session/PlanView";
+import { SessionLayer } from "./features/session/SessionLayer";
+import { PromptLayer } from "./features/session/prompts";
 import { Sidebar } from "./shell/Sidebar";
 import { StatusBar } from "./shell/StatusBar";
 import { TitleBar } from "./shell/TitleBar";
@@ -29,12 +31,17 @@ export function App() {
   const hostForm = useStore((state) => state.hostForm);
   const lineForm = useStore((state) => state.lineForm);
   const boot = useStore((state) => state.boot);
+  const loadShells = useStore((state) => state.loadShells);
   const togglePalette = useStore((state) => state.togglePalette);
   const lock = useStore((state) => state.lock);
 
   useEffect(() => {
     void boot();
   }, [boot]);
+
+  useEffect(() => {
+    if (status === "unlocked") void loadShells();
+  }, [status, loadShells]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -62,6 +69,7 @@ export function App() {
 
   const activeTab = tabs.find((tab) => tab.id === activeTabId);
   const planHostId = activeTab?.kind === "plan" ? activeTab.hostId : undefined;
+  const sessionId = activeTab?.kind === "session" ? activeTab.id : null;
 
   return (
     <div className="app">
@@ -78,12 +86,18 @@ export function App() {
               <div className="serif">Vault terkunci.</div>
               <p>Buka vault untuk melihat host dan memulai sesi.</p>
             </div>
-          ) : planHostId ? (
-            <PlanView hostId={planHostId} />
-          ) : view === "settings" ? (
-            <SettingsView />
           ) : (
-            <HostsView />
+            <>
+              <div className="layer" hidden={activeTab?.kind !== "home"}>
+                {view === "settings" ? <SettingsView /> : <HostsView />}
+              </div>
+              {planHostId ? (
+                <div className="layer">
+                  <PlanView hostId={planHostId} />
+                </div>
+              ) : null}
+              <SessionLayer activeId={sessionId} />
+            </>
           )}
         </main>
       </div>
@@ -93,6 +107,7 @@ export function App() {
       {status === "unlocked" && paletteOpen ? <CommandPalette /> : null}
       {status === "unlocked" && hostForm.open ? <HostForm /> : null}
       {status === "unlocked" && lineForm ? <LineForm /> : null}
+      <PromptLayer />
       <Toasts />
     </div>
   );

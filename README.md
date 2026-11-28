@@ -23,12 +23,13 @@ server in phase 2 instead of a subscription.
 | `lintas-import` (`~/.ssh/config`, PuTTY `.ppk` parse) | Implemented, 24 tests |
 | `lintas-core` (domain types, secret wrapper) | Implemented |
 | `lintas-ssh` (russh engine, host key policy, jump chains, batching) | Implemented, 6 tests against a real sshd |
-| `apps/desktop` (React + Tauri shell, lock, host board, route map, palette) | Implemented for host management; terminal, SFTP and tunnels are not wired yet |
+| `apps/desktop` (React + Tauri shell, lock, host board, route map, palette) | Implemented for host management |
+| SSH and local terminal in the UI (xterm.js, raw IPC channel, ack backpressure) | Implemented; password auth only |
 | `lintas-sftp`, `lintas-pty`, `lintas-platform` | Contracts only |
 | Desktop UI (lock, hosts, plan, settings) | Implemented, 23 UI checks |
-| Terminal / SFTP / tunnels in the UI | Not wired; engine and contracts only |
+| Key/agent auth, SFTP, jump hosts, tunnels in the UI | Not wired; contracts and engine only |
 
-Test suite: 97 unit tests (`cargo test --workspace`) plus 6 integration tests against a
+Test suite: 106 unit tests (`cargo test --workspace`) plus 6 integration tests against a
 real OpenSSH server:
 
 ```sh

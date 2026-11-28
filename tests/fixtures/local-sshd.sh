@@ -13,6 +13,7 @@ set -euo pipefail
 ROOT="${LINTAS_SSHD_DIR:-/tmp/lintas-sshd}"
 TEST_USER="${LINTAS_SSHD_USER:-lintastest}"
 PORTS=(2222 2223)
+PASSWORD_PORT=2224
 SSHD_BIN="$(command -v sshd || echo /usr/sbin/sshd)"
 
 start() {
@@ -21,10 +22,10 @@ start() {
 
   if ! id "$TEST_USER" >/dev/null 2>&1; then
     useradd -m -s /bin/bash "$TEST_USER"
-    # Password auth stays disabled; the password only unlocks the account so
-    # sshd does not reject it as locked.
-    echo "$TEST_USER:lintas-test-pw" | chpasswd
   fi
+  # Idempotent: the account must be unlocked or sshd refuses every login, and the
+  # 2224 instance needs a real password to test password auth.
+  echo "$TEST_USER:lintas-test-pw" | chpasswd
 
   [ -f "$ROOT/host_ed25519" ] || ssh-keygen -t ed25519 -f "$ROOT/host_ed25519" -N '' -q -C lintas-host
   [ -f "$ROOT/client_ed25519" ] || ssh-keygen -t ed25519 -f "$ROOT/client_ed25519" -N '' -q -C lintas-test
@@ -51,11 +52,29 @@ EOF
     "$SSHD_BIN" -f "$ROOT/sshd_$port.conf" -E "$ROOT/sshd_$port.log"
   done
 
-  echo "sshd listening on 127.0.0.1:${PORTS[*]}"
+  # Password auth lives on its own instance so the key-only instances stay
+  # representative of a hardened server.
+  cat > "$ROOT/sshd_$PASSWORD_PORT.conf" <<EOF
+Port $PASSWORD_PORT
+ListenAddress 127.0.0.1
+HostKey $ROOT/host_ed25519
+PidFile $ROOT/sshd_$PASSWORD_PORT.pid
+AuthorizedKeysFile $ROOT/authorized_keys
+PasswordAuthentication yes
+KbdInteractiveAuthentication no
+PubkeyAuthentication yes
+UsePAM no
+StrictModes no
+AllowUsers $TEST_USER
+Subsystem sftp internal-sftp
+EOF
+  "$SSHD_BIN" -f "$ROOT/sshd_$PASSWORD_PORT.conf" -E "$ROOT/sshd_$PASSWORD_PORT.log"
+
+  echo "sshd listening on 127.0.0.1:${PORTS[*]} and $PASSWORD_PORT"
 }
 
 stop() {
-  for port in "${PORTS[@]}"; do
+  for port in "${PORTS[@]}" "$PASSWORD_PORT"; do
     if [ -f "$ROOT/sshd_$port.pid" ]; then
       kill "$(cat "$ROOT/sshd_$port.pid")" 2>/dev/null || true
       rm -f "$ROOT/sshd_$port.pid"
@@ -71,6 +90,8 @@ LINTAS_TEST_SSH_PORT=${PORTS[0]}
 LINTAS_TEST_SSH_JUMP_PORT=${PORTS[1]}
 LINTAS_TEST_SSH_USER=$TEST_USER
 LINTAS_TEST_SSH_KEY=$ROOT/client_ed25519
+LINTAS_TEST_SSH_PASSWORD_PORT=$PASSWORD_PORT
+LINTAS_TEST_SSH_PASSWORD=lintas-test-pw
 EOF
 }
 

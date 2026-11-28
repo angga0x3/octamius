@@ -8,6 +8,10 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+pub mod backend;
+
+pub use backend::{LocalSession, detect_shells};
+
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;

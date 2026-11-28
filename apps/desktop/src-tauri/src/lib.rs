@@ -1,4 +1,5 @@
 mod commands;
+mod sessions;
 mod state;
 
 use tauri::Manager;
@@ -14,6 +15,7 @@ pub fn run() {
                 .map_err(|error| format!("tidak bisa membuka {}: {error}", db_path.display()))?;
 
             app.manage(state::AppState::new(db, data_dir));
+            app.manage(std::sync::Arc::new(sessions::Sessions::new()));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -26,6 +28,14 @@ pub fn run() {
             commands::hosts_list,
             commands::host_upsert,
             commands::host_delete,
+            commands::shells_list,
+            commands::session_open_local,
+            commands::session_open_ssh,
+            commands::session_write,
+            commands::session_resize,
+            commands::session_close,
+            commands::session_ack,
+            commands::hostkey_trust,
         ])
         .run(tauri::generate_context!())
         .expect("gagal menjalankan Lintas");

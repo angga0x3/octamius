@@ -1391,3 +1391,20 @@
     display: none;
   }
 }
+/* ---------- terminal ---------- */
+.layer {
+  position: absolute;
+  inset: 0;
+}
+.termhost {
+  position: absolute;
+  inset: 0;
+  padding: 10px 8px 6px 12px;
+  background: var(--term-bg);
+}
+.termhost .xterm {
+  height: 100%;
+}
+.termhost .xterm-viewport {
+  background: transparent !important;
+}

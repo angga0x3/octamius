@@ -48,3 +48,12 @@ it is a documented behaviour, not a leak.
 
 - Does WebView2 on Windows 10 (as opposed to 11) behave differently on context loss when
   hardware acceleration is unavailable? The spike records the context ceiling on both.
+## Implementation status
+
+The pool exists at capacity one: only the active terminal holds a WebGL addon, and it is
+disposed when the tab loses focus, so hidden tabs fall back to the DOM renderer. That is
+enough for the current single-pane tabs and it is the part that matters for the context
+ceiling. The LRU ring buffer for hidden output is not implemented yet: hidden terminals
+still receive every byte and xterm keeps its own scrollback, so memory grows with output
+volume until the tab is closed. Widening the pool is deferred until splits land, and the
+ring buffer is tracked with them.
