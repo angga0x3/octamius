@@ -148,12 +148,14 @@ impl ConnectRequest {
 
 #[derive(Clone, Debug, Error)]
 pub enum SshError {
+    // Boxed because SshError is returned on the hot path (every write can fail)
+    // and two inline fingerprints make it 144 bytes.
     #[error("host key is not known")]
-    HostKeyUnknown { presented: HostKeyFingerprint },
+    HostKeyUnknown { presented: Box<HostKeyFingerprint> },
     #[error("host key changed")]
     HostKeyChanged {
-        presented: HostKeyFingerprint,
-        stored: HostKeyFingerprint,
+        presented: Box<HostKeyFingerprint>,
+        stored: Box<HostKeyFingerprint>,
     },
     #[error("authentication failed")]
     AuthFailed,

@@ -70,12 +70,12 @@ impl From<SshError> for CommandError {
             SshError::HostKeyUnknown { presented } => Self {
                 code: "host_key_unknown".into(),
                 message: "host key belum dikenal".into(),
-                presented: Some(HostKeyDto::from(&presented)),
+                presented: Some(HostKeyDto::from(presented.as_ref())),
             },
             SshError::HostKeyChanged { presented, stored } => Self {
                 code: "host_key_changed".into(),
                 message: format!("host key berubah, tersimpan {}", stored.sha256),
-                presented: Some(HostKeyDto::from(&presented)),
+                presented: Some(HostKeyDto::from(presented.as_ref())),
             },
             SshError::AuthFailed => Self::new("auth_failed", "autentikasi ditolak server"),
             SshError::Unsupported(what) => {

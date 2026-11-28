@@ -467,12 +467,17 @@ impl client::Handler for ClientHandler {
                     Ok(true)
                 }
                 UnknownHostPolicy::Reject => {
-                    self.reject(SshError::HostKeyUnknown { presented });
+                    self.reject(SshError::HostKeyUnknown {
+                        presented: Box::new(presented),
+                    });
                     Ok(false)
                 }
             },
             KnownHostVerdict::Changed { presented, stored } => {
-                self.reject(SshError::HostKeyChanged { presented, stored });
+                self.reject(SshError::HostKeyChanged {
+                    presented: Box::new(presented),
+                    stored: Box::new(stored),
+                });
                 Ok(false)
             }
         }
