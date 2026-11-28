@@ -1,0 +1,15 @@
+[package]
+name = "lintas-platform"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "OS-specific traits: PTY backend, secret store, biometric gate"
+
+[dependencies]
+async-trait.workspace = true
+lintas-core.workspace = true
+lintas-pty.workspace = true
+thiserror.workspace = true
+zeroize.workspace = true

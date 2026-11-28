@@ -1,0 +1,114 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fmt:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: cargo fmt --all -- --check
+
+  clippy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace
+
+  dco:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Every commit must carry a Signed-off-by trailer
+        run: |
+          base="${{ github.event.pull_request.base.sha }}"
+          missing=$(git log --format='%H %s' "$base..HEAD" --no-merges | while read -r sha _; do
+            git log -1 --format='%b' "$sha" | grep -qi '^Signed-off-by: ' || echo "$sha"
+          done)
+          if [ -n "$missing" ]; then
+            echo "Commits missing DCO sign-off:"
+            echo "$missing"
+            echo "Fix with: git rebase --signoff HEAD~N"
+            exit 1
+          fi
+
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo install cargo-deny --locked
+      - run: cargo deny check
+      - uses: rustsec/audit-check@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+  frontend:
+    # Skips cleanly until apps/desktop exists, so the Rust work is not blocked by it.
+    if: ${{ hashFiles('apps/desktop/package.json') != '' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @lintas/desktop typecheck
+      - run: pnpm --filter @lintas/desktop lint
+      - run: pnpm --filter @lintas/desktop test
+
+  integration-ssh:
+    # Runs the engine against a real OpenSSH server once M1 lands.
+    if: ${{ hashFiles('tests/integration/**/*.rs') != '' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Start SSH fixture
+        run: docker compose -f tests/fixtures/docker/compose.yaml up -d
+      - run: cargo test --workspace --features integration
+        env:
+          LINTAS_TEST_SSH_HOST: 127.0.0.1
+          LINTAS_TEST_SSH_PORT: "2222"
+      - name: Fixture logs
+        if: failure()
+        run: docker compose -f tests/fixtures/docker/compose.yaml logs

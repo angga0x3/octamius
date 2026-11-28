@@ -1,0 +1,74 @@
+# Lintas
+
+An SSH client and terminal manager for Windows. Open source, local first, no account
+required, no telemetry.
+
+Status: **M0 scaffold**. The cryptography, storage schema and importers are real and
+tested. The terminal, SFTP and tunnel transports are interfaces with no engine behind
+them yet, and the desktop shell has not been built.
+
+## Why this exists
+
+Termius classifies vaults, SFTP and sync as paid features. Those are the parts that
+matter, and none of them need a server to work. Lintas keeps them local, encrypts the
+vault with a key derived from a master password, and will offer a self-hosted sync
+server in phase 2 instead of a subscription.
+
+## What works today
+
+| Area | State |
+|---|---|
+| `lintas-vault` (Argon2id, XChaCha20-Poly1305, DEK, recovery key) | Implemented, KAT-verified against libargon2 and libsodium |
+| `lintas-store` (SQLite schema, migrations, host/group/known-host repositories) | Implemented, 21 tests |
+| `lintas-import` (`~/.ssh/config`, PuTTY `.ppk` parse) | Implemented, 24 tests |
+| `lintas-core` (domain types, secret wrapper) | Implemented |
+| `lintas-ssh`, `lintas-sftp`, `lintas-pty`, `lintas-platform` | Contracts only |
+| Desktop UI | Not started |
+
+Test suite: 91 tests, `cargo test --workspace`.
+
+## Build
+
+Requires Rust 1.85 or newer.
+
+```sh
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+cargo fmt --all -- --check
+```
+
+The Windows desktop app lives in `apps/desktop` and is excluded from the workspace so
+the core crates stay buildable on any host. It needs the Tauri prerequisites for
+Windows and is built in CI.
+
+## Layout
+
+```
+crates/lintas-core      domain types, no I/O
+crates/lintas-vault     Argon2id KDF, XChaCha20-Poly1305 field sealing, DEK rotation
+crates/lintas-store     SQLite, migrations, repositories
+crates/lintas-import    ssh_config and PPK parsers
+crates/lintas-ssh       engine contract (russh lands in M1)
+crates/lintas-sftp      SFTP contract, transfer bookkeeping
+crates/lintas-pty       shell profiles, PTY session contract
+crates/lintas-platform  OS traits: PTY backend, secret store, biometric gate
+docs/adr                architecture decisions
+docs/architecture       how the pieces fit
+```
+
+## Security
+
+Read [SECURITY.md](SECURITY.md) before reporting a vulnerability. Two properties are
+non-negotiable and are enforced in code, not by convention:
+
+1. Secrets are `Zeroize` types with no `Display` impl, so `format!` on one does not compile.
+2. Sealed columns carry associated data binding them to `table:column:row_id`, so a
+   ciphertext copied to another row fails to decrypt.
+
+## License
+
+GPL-3.0-or-later for the client. Library crates may be relicensed to MIT OR Apache-2.0
+if a reusable component is extracted, see `docs/adr/0005-licensing.md` once that exists.
+
+The name "Lintas" is a working codename. A trademark check is pending before the first
+public release, see `docs/adr/0006-naming.md`.
