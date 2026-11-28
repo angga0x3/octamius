@@ -23,7 +23,7 @@ export function SettingsView() {
     <div className="settings">
       <nav className="set-nav" aria-label="Bagian pengaturan">
         <div className="lbl" style={{ padding: "28px 10px 14px" }}>
-          05 — Pengaturan
+          05 · Pengaturan
         </div>
         {SECTIONS.map(({ id, label, icon: Icon }) => (
           <button

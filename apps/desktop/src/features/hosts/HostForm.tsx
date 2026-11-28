@@ -66,7 +66,7 @@ export function HostForm() {
 
   return (
     <Modal
-      label="01 — Host"
+      label="01 · Host"
       title={editing ? "Edit host" : "Host baru"}
       description={
         editing

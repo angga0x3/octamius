@@ -39,7 +39,7 @@ export function HostsView() {
       <div className="hcol">
         <div className="vhead">
           <div className="vtop">
-            <span className="lbl">01 — Host</span>
+            <span className="lbl">01 · Host</span>
             <span className="sp" />
             <div className="seg" role="group" aria-label="Mode tampilan">
               <button
@@ -191,7 +191,7 @@ export function HostsView() {
                   <span style={{ minWidth: 0 }}>
                     <span className="hname">{host.label}</span>
                     <span className="htags">
-                      {host.tags.length > 0 ? host.tags.map((tag) => `#${tag}`).join("  ") : "—"}
+                      {host.tags.length > 0 ? host.tags.map((tag) => `#${tag}`).join("  ") : "tanpa tag"}
                     </span>
                   </span>
                   <span className="addr">{address(host)}</span>
