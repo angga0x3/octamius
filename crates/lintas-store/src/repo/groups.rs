@@ -71,10 +71,10 @@ impl<'a> GroupRepo<'a> {
         if name.is_empty() {
             return Err(StoreError::Invalid("group name must not be empty"));
         }
-        if let Some(parent) = parent_id {
-            if self.get(parent).await.is_err() {
-                return Err(StoreError::NotFound);
-            }
+        if let Some(parent) = parent_id
+            && self.get(parent).await.is_err()
+        {
+            return Err(StoreError::NotFound);
         }
         let id = GroupId::new();
         let now = now_millis();

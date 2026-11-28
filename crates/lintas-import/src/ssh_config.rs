@@ -47,10 +47,11 @@ impl SshConfig {
                 continue;
             }
             for pattern in &block.patterns {
-                if let Pattern::Positive(name) = pattern {
-                    if !name.contains(['*', '?']) && name != "*" && !out.contains(name) {
-                        out.push(name.clone());
-                    }
+                if let Pattern::Positive(name) = pattern
+                    && !name.contains(['*', '?'])
+                    && !out.contains(name)
+                {
+                    out.push(name.clone());
                 }
             }
         }
