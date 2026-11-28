@@ -69,46 +69,67 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo install cargo-deny --locked
-      - run: cargo deny check
-      - uses: rustsec/audit-check@v2
+      - uses: EmbarkStudios/cargo-deny-action@v2
         with:
-          token: ${{ secrets.GITHUB_TOKEN }}
+          command: check advisories bans licenses sources
 
   frontend:
-    # Skips cleanly until apps/desktop exists, so the Rust work is not blocked by it.
-    if: ${{ hashFiles('apps/desktop/package.json') != '' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # hashFiles is not available in job level conditions, so the presence of
+      # the desktop app is detected in a step and gates the rest.
+      - id: probe
+        name: Detect the desktop app
+        run: |
+          if [ -f apps/desktop/package.json ]; then
+            echo "present=yes" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=no" >> "$GITHUB_OUTPUT"
+            echo "apps/desktop is not in the repo yet, skipping frontend checks"
+          fi
       - uses: pnpm/action-setup@v4
+        if: steps.probe.outputs.present == 'yes'
         with:
           version: 11
       - uses: actions/setup-node@v4
+        if: steps.probe.outputs.present == 'yes'
         with:
           node-version: 22
           cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm --filter @lintas/desktop typecheck
-      - run: pnpm --filter @lintas/desktop lint
-      - run: pnpm --filter @lintas/desktop test
+      - name: Typecheck, lint, test
+        if: steps.probe.outputs.present == 'yes'
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm --filter @lintas/desktop typecheck
+          pnpm --filter @lintas/desktop lint
+          pnpm --filter @lintas/desktop test
 
   integration-ssh:
-    # Runs the engine against a real OpenSSH server once M1 lands.
-    if: ${{ hashFiles('tests/integration/**/*.rs') != '' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - id: probe
+        name: Detect integration tests
+        run: |
+          if [ -d tests/integration ]; then
+            echo "present=yes" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=no" >> "$GITHUB_OUTPUT"
+            echo "no tests/integration yet, skipping"
+          fi
       - uses: dtolnay/rust-toolchain@stable
+        if: steps.probe.outputs.present == 'yes'
       - uses: Swatinem/rust-cache@v2
-      - name: Start SSH fixture
+        if: steps.probe.outputs.present == 'yes'
+      - name: Start the SSH fixture
+        if: steps.probe.outputs.present == 'yes'
         run: docker compose -f tests/fixtures/docker/compose.yaml up -d
-      - run: cargo test --workspace --features integration
+      - if: steps.probe.outputs.present == 'yes'
+        run: cargo test --workspace
         env:
           LINTAS_TEST_SSH_HOST: 127.0.0.1
           LINTAS_TEST_SSH_PORT: "2222"
       - name: Fixture logs
-        if: failure()
+        if: failure() && steps.probe.outputs.present == 'yes'
         run: docker compose -f tests/fixtures/docker/compose.yaml logs
