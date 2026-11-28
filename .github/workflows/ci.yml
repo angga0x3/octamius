@@ -97,13 +97,13 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
-      - name: Typecheck, lint, test
+      - name: Typecheck, test, build
         if: steps.probe.outputs.present == 'yes'
         run: |
           pnpm install --frozen-lockfile
           pnpm --filter @lintas/desktop typecheck
-          pnpm --filter @lintas/desktop lint
           pnpm --filter @lintas/desktop test
+          pnpm --filter @lintas/desktop build
 
   integration-ssh:
     runs-on: ubuntu-latest

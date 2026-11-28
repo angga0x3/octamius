@@ -364,7 +364,7 @@ mod tests {
         let groups = GroupRepo::new(db.pool());
         let hosts = HostRepo::new(db.pool());
         let group = groups
-            .create(None, "Prod", &GroupDefaults::default())
+            .create(None, "Prod", "P", "#ff5b24", &GroupDefaults::default())
             .await
             .unwrap();
 

@@ -1,0 +1,49 @@
+import { ShieldCheck } from "@phosphor-icons/react";
+
+import { BRIDGE, hostById, useStore } from "../store";
+
+export function StatusBar() {
+  const hosts = useStore((state) => state.hosts);
+  const tabs = useStore((state) => state.tabs);
+  const activeTabId = useStore((state) => state.activeTabId);
+  const view = useStore((state) => state.view);
+  const toast = useStore((state) => state.toast);
+
+  const tab = tabs.find((row) => row.id === activeTabId);
+  const host = tab?.kind === "plan" ? hostById(hosts, tab.hostId) : undefined;
+
+  let middle = <span className="d">tidak ada sesi aktif</span>;
+  if (view !== "hosts" && activeTabId === "home") {
+    middle = <span className="d">modul {view}</span>;
+  } else if (host) {
+    middle = (
+      <>
+        <span>
+          {host.username ? `${host.username}@` : ""}
+          {host.hostname}:{host.port}
+        </span>
+        <span className="d">rencana koneksi · engine M1 siap</span>
+      </>
+    );
+  }
+
+  return (
+    <footer className="statusbar">
+      <span className="st-vault">
+        <ShieldCheck size={12} aria-hidden="true" />
+        VAULT
+      </span>
+      {middle}
+      <span className="sp" />
+      {BRIDGE === "demo" ? (
+        <span className="demo-badge" title="UI berjalan di browser tanpa aplikasi desktop">
+          DEV BRIDGE · DATA DEMO
+        </span>
+      ) : null}
+      <span>{hosts.length} host</span>
+      <button onClick={() => toast("info", "Modul tunnel menyusul di M3.")}>tunnel · M3</button>
+      <span>UTF-8</span>
+      <span>0.1.0</span>
+    </footer>
+  );
+}

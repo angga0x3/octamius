@@ -1,0 +1,30 @@
+[package]
+name = "lintas-desktop"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Lintas desktop shell"
+license = "GPL-3.0-or-later"
+
+[lib]
+name = "lintas_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+lintas-core = { path = "../../../crates/lintas-core" }
+lintas-store = { path = "../../../crates/lintas-store" }
+lintas-vault = { path = "../../../crates/lintas-vault" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = [] }
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread"] }
+uuid = { version = "1", features = ["v7"] }
+zeroize = "1.8"
+
+# Standalone package: the workspace excludes it so `cargo test` at the root does
+# not need WebView2 or GTK headers.
+[workspace]

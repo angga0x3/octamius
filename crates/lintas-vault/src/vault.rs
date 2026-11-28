@@ -124,6 +124,13 @@ impl Vault {
         ))
     }
 
+    /// Seals the DEK under a recovery key, for storage next to the vault. The
+    /// recovered DEK opens every field, which is why this blob is as sensitive as
+    /// the master password.
+    pub fn wrap_for_recovery(&self, recovery: &crate::RecoveryKey) -> Result<Vec<u8>, VaultError> {
+        recovery.wrap_dek(&self.dek)
+    }
+
     pub fn seal_field(&self, aad: &FieldAad<'_>, plaintext: &[u8]) -> Result<Vec<u8>, VaultError> {
         seal(&self.dek, &aad.encode()?, plaintext)
     }

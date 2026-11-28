@@ -1,0 +1,8 @@
+packages:
+  - "apps/*"
+
+# esbuild ships its platform binary through a postinstall script. pnpm 11 blocks
+# build scripts unless each package is named here, which is the right default
+# for a security-sensitive app: the allowlist is explicit and reviewable.
+allowBuilds:
+  esbuild: true

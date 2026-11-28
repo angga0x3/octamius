@@ -53,6 +53,18 @@ pnpm --filter @lintas/desktop typecheck
 pnpm --filter @lintas/desktop test
 ```
 
+## Frontend rules
+
+- Visual decisions come from `DESIGN.md`. If you need a new colour or size, add a token,
+  not a literal.
+- Never use `dangerouslySetInnerHTML`. Terminal output must reach xterm as bytes.
+- Every interactive element is a real `<button>` or `<a>`, has a visible focus state, and
+  does nothing only when it is disabled with a milestone label.
+- Anything not implemented yet gets a milestone tag (`M2`, `M3`) in the UI instead of a
+  fake control or fake data. The demo bridge is labelled in the status bar for the same
+  reason.
+- Run `pnpm typecheck && pnpm test && pnpm build` before a pull request.
+
 ## Adding a migration
 
 Migrations are append-only. Add `migrations/000N_<description>.sql`, never edit an

@@ -1,0 +1,12 @@
+{
+  "name": "lintas",
+  "private": true,
+  "packageManager": "pnpm@11.10.0",
+  "scripts": {
+    "dev": "pnpm --filter @lintas/desktop dev",
+    "build": "pnpm --filter @lintas/desktop build",
+    "typecheck": "pnpm --filter @lintas/desktop typecheck",
+    "test": "pnpm --filter @lintas/desktop test",
+    "tauri": "pnpm --filter @lintas/desktop tauri"
+  }
+}

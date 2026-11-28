@@ -20,6 +20,10 @@ pub struct Group {
     pub id: GroupId,
     pub parent_id: Option<GroupId>,
     pub name: String,
+    /// Short badge shown on the route map, 1-2 characters.
+    pub code: String,
+    /// Line colour used by the sidebar and the route map.
+    pub color: String,
     pub defaults: GroupDefaults,
     pub sort_order: i32,
 }
@@ -29,6 +33,8 @@ struct GroupRow {
     id: String,
     parent_id: Option<String>,
     name: String,
+    code: String,
+    color: String,
     defaults_json: String,
     sort_order: i64,
 }
@@ -45,6 +51,8 @@ impl TryFrom<GroupRow> for Group {
                 .transpose()
                 .map_err(|_| StoreError::Corrupt("group.parent_id"))?,
             name: row.name,
+            code: row.code,
+            color: row.color,
             defaults: serde_json::from_str(&row.defaults_json)
                 .map_err(|_| StoreError::Corrupt("group.defaults_json"))?,
             sort_order: row.sort_order as i32,
@@ -65,12 +73,32 @@ impl<'a> GroupRepo<'a> {
         &self,
         parent_id: Option<GroupId>,
         name: &str,
+        code: &str,
+        color: &str,
         defaults: &GroupDefaults,
     ) -> Result<Group> {
         let name = name.trim();
         if name.is_empty() {
             return Err(StoreError::Invalid("group name must not be empty"));
         }
+        if !color.starts_with('#') || color.len() != 7 {
+            return Err(StoreError::Invalid("group colour must be #rrggbb"));
+        }
+        let code: String = code
+            .trim()
+            .chars()
+            .take(2)
+            .collect::<String>()
+            .to_uppercase();
+        let code = if code.is_empty() {
+            name.chars()
+                .next()
+                .unwrap_or('?')
+                .to_uppercase()
+                .to_string()
+        } else {
+            code
+        };
         if let Some(parent) = parent_id
             && self.get(parent).await.is_err()
         {
@@ -94,6 +122,8 @@ impl<'a> GroupRepo<'a> {
             id,
             parent_id,
             name: name.to_string(),
+            code,
+            color: color.to_string(),
             defaults: defaults.clone(),
             sort_order: 0,
         })
@@ -101,7 +131,7 @@ impl<'a> GroupRepo<'a> {
 
     pub async fn get(&self, id: GroupId) -> Result<Group> {
         let row: GroupRow = sqlx::query_as(
-            "SELECT id, parent_id, name, defaults_json, sort_order
+            "SELECT id, parent_id, name, code, color, defaults_json, sort_order
              FROM groups WHERE id = ?1 AND deleted_at IS NULL",
         )
         .bind(id.to_string())
@@ -113,7 +143,7 @@ impl<'a> GroupRepo<'a> {
 
     pub async fn list(&self) -> Result<Vec<Group>> {
         let rows: Vec<GroupRow> = sqlx::query_as(
-            "SELECT id, parent_id, name, defaults_json, sort_order
+            "SELECT id, parent_id, name, code, color, defaults_json, sort_order
              FROM groups WHERE deleted_at IS NULL
              ORDER BY sort_order, name COLLATE NOCASE",
         )
@@ -222,6 +252,8 @@ mod tests {
             .create(
                 None,
                 "Prod",
+                "P",
+                "#ff5b24",
                 &GroupDefaults {
                     username: Some("deploy".into()),
                     port: Some(2222),
@@ -234,6 +266,8 @@ mod tests {
             .create(
                 Some(root.id),
                 "Web",
+                "W",
+                "#59d8ff",
                 &GroupDefaults {
                     port: Some(22022),
                     ..Default::default()
@@ -252,15 +286,15 @@ mod tests {
         let db = Database::in_memory().await.unwrap();
         let repo = GroupRepo::new(db.pool());
         let a = repo
-            .create(None, "A", &GroupDefaults::default())
+            .create(None, "A", "A", "#ff5b24", &GroupDefaults::default())
             .await
             .unwrap();
         let b = repo
-            .create(Some(a.id), "B", &GroupDefaults::default())
+            .create(Some(a.id), "B", "B", "#ffb224", &GroupDefaults::default())
             .await
             .unwrap();
         let c = repo
-            .create(Some(b.id), "C", &GroupDefaults::default())
+            .create(Some(b.id), "C", "C", "#59d8ff", &GroupDefaults::default())
             .await
             .unwrap();
 
@@ -274,11 +308,17 @@ mod tests {
         let db = Database::in_memory().await.unwrap();
         let repo = GroupRepo::new(db.pool());
         let parent = repo
-            .create(None, "P", &GroupDefaults::default())
+            .create(None, "P", "P", "#ff5b24", &GroupDefaults::default())
             .await
             .unwrap();
         let child = repo
-            .create(Some(parent.id), "C", &GroupDefaults::default())
+            .create(
+                Some(parent.id),
+                "C",
+                "C",
+                "#ffb224",
+                &GroupDefaults::default(),
+            )
             .await
             .unwrap();
 

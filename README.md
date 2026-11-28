@@ -23,8 +23,10 @@ server in phase 2 instead of a subscription.
 | `lintas-import` (`~/.ssh/config`, PuTTY `.ppk` parse) | Implemented, 24 tests |
 | `lintas-core` (domain types, secret wrapper) | Implemented |
 | `lintas-ssh` (russh engine, host key policy, jump chains, batching) | Implemented, 6 tests against a real sshd |
+| `apps/desktop` (React + Tauri shell, lock, host board, route map, palette) | Implemented for host management; terminal, SFTP and tunnels are not wired yet |
 | `lintas-sftp`, `lintas-pty`, `lintas-platform` | Contracts only |
-| Desktop UI | Not started |
+| Desktop UI (lock, hosts, plan, settings) | Implemented, 23 UI checks |
+| Terminal / SFTP / tunnels in the UI | Not wired; engine and contracts only |
 
 Test suite: 97 unit tests (`cargo test --workspace`) plus 6 integration tests against a
 real OpenSSH server:
@@ -37,13 +39,27 @@ cargo test -p lintas-ssh --release --test loopback -- --nocapture
 
 ## Build
 
-Requires Rust 1.85 or newer.
+Requires Rust 1.88 or newer for the core crates, Node 22 and pnpm 11 for the UI.
 
 ```sh
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
 ```
+
+Frontend:
+
+```sh
+pnpm install
+pnpm typecheck
+pnpm test
+pnpm dev          # http://localhost:5173, runs against an in-memory demo bridge
+pnpm tauri dev    # the real shell; needs the Tauri prerequisites for your OS
+```
+
+Outside the Tauri shell the UI talks to a demo bridge in memory and says so in the status
+bar. Inside the shell the same calls hit the SQLite vault through the nine Tauri commands
+in `apps/desktop/src-tauri/src/commands.rs`.
 
 The Windows desktop app lives in `apps/desktop` and is excluded from the workspace so
 the core crates stay buildable on any host. It needs the Tauri prerequisites for
