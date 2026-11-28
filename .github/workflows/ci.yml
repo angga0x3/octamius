@@ -88,10 +88,10 @@ jobs:
             echo "present=no" >> "$GITHUB_OUTPUT"
             echo "apps/desktop is not in the repo yet, skipping frontend checks"
           fi
+      # Version comes from packageManager in package.json; specifying it twice makes
+      # the action fail with ERR_PNPM_BAD_PM_VERSION.
       - uses: pnpm/action-setup@v4
         if: steps.probe.outputs.present == 'yes'
-        with:
-          version: 11
       - uses: actions/setup-node@v4
         if: steps.probe.outputs.present == 'yes'
         with:
