@@ -10,13 +10,14 @@ const AUTH_CHOICES: Array<{ value: AuthMethod; label: string; disabled?: boolean
   { value: "password", label: "Password" },
   { value: "keyboard_interactive", label: "2FA / OTP" },
   { value: "prompt", label: "Tanya saat konek" },
-  { value: "key", label: "SSH key", disabled: true, hint: "Keychain menyusul di M2" },
+  { value: "key", label: "SSH key" },
 ];
 
 export function HostForm() {
   const form = useStore((state) => state.hostForm);
   const hosts = useStore((state) => state.hosts);
   const groups = useStore((state) => state.groups);
+  const keys = useStore((state) => state.keys);
   const saveHost = useStore((state) => state.saveHost);
   const closeHostForm = useStore((state) => state.closeHostForm);
 
@@ -29,6 +30,7 @@ export function HostForm() {
   const [username, setUsername] = useState(prefill.username ?? editing?.username ?? "");
   const [groupId, setGroupId] = useState<string>(prefill.groupId ?? editing?.groupId ?? groups[0]?.id ?? "");
   const [auth, setAuth] = useState<AuthMethod>(prefill.authMethod ?? editing?.authMethod ?? "agent");
+  const [keyId, setKeyId] = useState<string>(prefill.keyId ?? editing?.keyId ?? "");
   const [jump, setJump] = useState<string>(prefill.jumpHostIds?.[0] ?? editing?.jumpHostIds[0] ?? "");
   const [tags, setTags] = useState((prefill.tags ?? editing?.tags ?? []).join(", "));
   const [error, setError] = useState("");
@@ -43,6 +45,7 @@ export function HostForm() {
       return setError("Port harus 1 sampai 65535.");
     }
     if (jump && editing && jump === editing.id) return setError("Host tidak bisa menjadi jump host dirinya sendiri.");
+    if (auth === "key" && !keyId) return setError("Pilih kunci dari keychain, atau buat dulu di modul Keychain.");
 
     const target = parseTarget(trimmedHost);
     if (!target) return setError("Alamat tidak valid.");
@@ -55,6 +58,7 @@ export function HostForm() {
       port: numericPort,
       username: username.trim() || null,
       authMethod: auth,
+      keyId: keyId || null,
       tags: tags
         .split(",")
         .map((tag) => tag.trim())
@@ -182,6 +186,34 @@ export function HostForm() {
             ))}
           </div>
         </div>
+
+        {auth === "key" ? (
+          <div className="field">
+            <label className="lbl" htmlFor="f-key">
+              Kunci
+            </label>
+            {keys.length === 0 ? (
+              <p className="note" style={{ marginTop: 0 }}>
+                Keychain kosong. Buat kunci Ed25519 atau impor kunci OpenSSH di modul Keychain,
+                lalu kembali ke sini.
+              </p>
+            ) : (
+              <select
+                id="f-key"
+                className="inp"
+                value={keyId}
+                onChange={(event) => setKeyId(event.target.value)}
+              >
+                <option value="">Pilih kunci</option>
+                {keys.map((key) => (
+                  <option key={key.id} value={key.id}>
+                    {key.label} · {key.fingerprint.slice(0, 16)}...
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
+        ) : null}
 
         <div className="grid2">
           <div className="field">

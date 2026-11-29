@@ -25,7 +25,10 @@ impl AppState {
     }
 
     pub fn is_unlocked(&self) -> bool {
-        self.vault.read().map(|slot| slot.is_some()).unwrap_or(false)
+        self.vault
+            .read()
+            .map(|slot| slot.is_some())
+            .unwrap_or(false)
     }
 
     pub fn set_vault(&self, vault: Option<Vault>) {

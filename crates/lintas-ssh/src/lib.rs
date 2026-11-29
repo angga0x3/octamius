@@ -80,8 +80,8 @@ pub struct Endpoint {
 /// Authentication material for one hop. Consumed, not cloned.
 pub enum AuthMaterial {
     Password(Zeroizing<String>),
-    /// OpenSSH format, unencrypted. Passphrase-protected keys and PPK
-    /// conversion are handled by the keychain work in M2.
+    /// OpenSSH format, unencrypted. The keychain normalises passphrase-protected
+    /// OpenSSH keys and PuTTY PPK files to this one form at import time.
     Key {
         private_key: Zeroizing<String>,
     },

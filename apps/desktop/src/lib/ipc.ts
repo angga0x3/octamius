@@ -1,7 +1,17 @@
 import { invoke } from "@tauri-apps/api/core";
 
 import { demoCall } from "./demoBridge";
-import type { CreatedVault, GroupDto, GroupInput, HostDto, HostInput, VaultStatus } from "./types";
+import type {
+  CreatedVault,
+  GroupDto,
+  GroupInput,
+  HostDto,
+  HostInput,
+  KeyDto,
+  KeyGenerateInput,
+  KeyImportInput,
+  VaultStatus,
+} from "./types";
 
 /** True when the page is running inside the Tauri shell. Outside it, the same
  * interface is served by an in-memory bridge so the UI can be developed and
@@ -46,4 +56,8 @@ export const api = {
   hostsList: (query?: string) => call<HostDto[]>("hosts_list", { query: query ?? null }),
   hostUpsert: (input: HostInput) => call<HostDto>("host_upsert", { input }),
   hostDelete: (id: string) => call<null>("host_delete", { id }),
+  keysList: () => call<KeyDto[]>("keys_list"),
+  keyGenerate: (input: KeyGenerateInput) => call<KeyDto>("key_generate", { input }),
+  keyImport: (input: KeyImportInput) => call<KeyDto>("key_import", { input }),
+  keyDelete: (id: string) => call<null>("key_delete", { id }),
 };

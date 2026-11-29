@@ -394,11 +394,8 @@ async fn authenticate(
                 .await?
         }
         AuthMaterial::Key { private_key } => {
-            let key = PrivateKey::from_openssh(private_key.as_bytes()).map_err(|_| {
-                SshError::Unsupported(
-                    "private key could not be parsed (encrypted keys and PPK are M2)",
-                )
-            })?;
+            let key = PrivateKey::from_openssh(private_key.as_bytes())
+                .map_err(|_| SshError::Unsupported("private key could not be parsed"))?;
             let key = PrivateKeyWithHashAlg::new(Arc::new(key), Some(HashAlg::Sha256));
             handle.authenticate_publickey(username, key).await?
         }

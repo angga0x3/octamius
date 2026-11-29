@@ -4,7 +4,7 @@ import { useStore, type View } from "../store";
 
 const NAV: Array<{ view: View; index: string; label: string; milestone?: string }> = [
   { view: "hosts", index: "01", label: "Host" },
-  { view: "keychain", index: "02", label: "Keychain", milestone: "M2" },
+  { view: "keychain", index: "02", label: "Keychain" },
   { view: "tunnels", index: "03", label: "Tunnel", milestone: "M3" },
   { view: "snippets", index: "04", label: "Snippet", milestone: "M3" },
   { view: "settings", index: "05", label: "Pengaturan" },
@@ -13,6 +13,7 @@ const NAV: Array<{ view: View; index: string; label: string; milestone?: string 
 export function Sidebar() {
   const hosts = useStore((state) => state.hosts);
   const groups = useStore((state) => state.groups);
+  const keys = useStore((state) => state.keys);
   const view = useStore((state) => state.view);
   const lineFilter = useStore((state) => state.lineFilter);
   const tabs = useStore((state) => state.tabs);
@@ -51,7 +52,11 @@ export function Sidebar() {
             <span className="idx">{item.index}</span>
             {item.label}
             <span className="cnt">
-              {item.view === "hosts" ? hosts.length : item.milestone ?? ""}
+              {item.view === "hosts"
+                ? hosts.length
+                : item.view === "keychain"
+                  ? keys.length
+                  : (item.milestone ?? "")}
             </span>
           </button>
         ))}

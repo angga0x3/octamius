@@ -1,4 +1,5 @@
 mod commands;
+mod keychain;
 mod sessions;
 mod state;
 
@@ -28,6 +29,10 @@ pub fn run() {
             commands::hosts_list,
             commands::host_upsert,
             commands::host_delete,
+            commands::keys_list,
+            commands::key_generate,
+            commands::key_import,
+            commands::key_delete,
             commands::shells_list,
             commands::session_open_local,
             commands::session_open_ssh,

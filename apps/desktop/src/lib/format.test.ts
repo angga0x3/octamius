@@ -12,6 +12,7 @@ function host(overrides: Partial<HostDto> = {}): HostDto {
     port: 22,
     username: "deploy",
     authMethod: "key",
+    keyId: null,
     tags: [],
     jumpHostIds: [],
     lastConnectedAt: null,

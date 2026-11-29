@@ -2599,6 +2599,7 @@ name = "lintas-desktop"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "getrandom 0.3.4",
  "lintas-core",
  "lintas-pty",
  "lintas-ssh",
@@ -2606,6 +2607,7 @@ dependencies = [
  "lintas-vault",
  "serde",
  "serde_json",
+ "ssh-key",
  "tauri",
  "tauri-build",
  "thiserror 2.0.21",

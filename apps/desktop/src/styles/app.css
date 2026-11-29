@@ -1408,3 +1408,115 @@
 .termhost .xterm-viewport {
   background: transparent !important;
 }
+
+/* ---------- keychain ---------- */
+/* A register, not a gallery: one hairline per key, so fingerprints line up and
+   scan vertically. Cards would add chrome the fingerprint does not need. */
+.keylist {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--line-2);
+}
+.krow {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  padding: 16px 4px 16px 2px;
+  border-bottom: 1px solid var(--line-2);
+}
+.kicon {
+  margin-top: 2px;
+  color: var(--bone-3);
+  flex-shrink: 0;
+}
+.kmain {
+  flex: 1;
+  min-width: 0;
+}
+.khead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.kname {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--bone);
+}
+.kchip {
+  padding: 1px 6px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  font-size: 10.5px;
+  line-height: 1.6;
+  color: var(--bone-2);
+  background: var(--ink-1);
+}
+.kchip.dim {
+  color: var(--amber);
+  border-color: color-mix(in srgb, var(--amber) 30%, transparent);
+  background: color-mix(in srgb, var(--amber) 7%, transparent);
+  font-family: var(--sans);
+}
+.kuse {
+  margin-left: auto;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  letter-spacing: 0.04em;
+  color: var(--bone-3);
+}
+.kfp {
+  margin-top: 8px;
+  font-size: 11.5px;
+  color: var(--bone-2);
+  overflow-wrap: anywhere;
+}
+.kpub {
+  margin-top: 3px;
+  font-size: 11px;
+  color: var(--bone-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.kact {
+  display: flex;
+  gap: 2px;
+  flex-shrink: 0;
+}
+.khint {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 8px;
+}
+.kfilename {
+  font-size: 11px;
+  color: var(--bone-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.filebtn {
+  position: relative;
+  cursor: pointer;
+}
+.filebtn input[type="file"] {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+@media (max-width: 720px) {
+  .krow {
+    flex-wrap: wrap;
+  }
+  .kuse {
+    margin-left: 0;
+  }
+  .kact {
+    margin-left: auto;
+  }
+}

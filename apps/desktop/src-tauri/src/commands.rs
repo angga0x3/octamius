@@ -1,24 +1,26 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use lintas_core::{AuthMethod, GroupId, Host, HostId};
+use lintas_core::{AuthMethod, GroupId, Host, HostId, KeyId};
 use lintas_pty::{LocalSession, PtySize, ShellKind, detect_shells};
-use lintas_store::HostFilter;
-use lintas_store::repo::groups::{GroupDefaults, GroupRepo};
-use lintas_store::repo::hosts::HostRepo;
 use lintas_ssh::{
     AuthMaterial, ConnectRequest, Connection, Endpoint, Engine, EngineConfig, Hop,
     HostKeyFingerprint, KnownHostVerdict, KnownHostVerifier, SshError, TerminalSize,
     UnknownHostPolicy,
 };
+use lintas_store::HostFilter;
+use lintas_store::repo::groups::{GroupDefaults, GroupRepo};
+use lintas_store::repo::hosts::HostRepo;
+use lintas_store::repo::keys::{KeyRepo, NewKey};
 use lintas_store::repo::known_hosts::KnownHostRepo;
 use lintas_store::repo::vault_keys::VaultKeyRepo;
-use lintas_vault::{KdfParams, Vault};
+use lintas_vault::{FieldAad, KdfParams, Vault};
 use serde::{Deserialize, Serialize};
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{AppHandle, State};
 use zeroize::Zeroizing;
 
+use crate::keychain;
 use crate::sessions::{Sessions, spawn_pty, spawn_ssh};
 use crate::state::AppState;
 
@@ -128,6 +130,7 @@ pub struct HostDto {
     pub port: u16,
     pub username: Option<String>,
     pub auth_method: String,
+    pub key_id: Option<String>,
     pub tags: Vec<String>,
     pub jump_host_ids: Vec<String>,
     pub last_connected_at: Option<i64>,
@@ -143,6 +146,7 @@ impl From<&Host> for HostDto {
             port: host.port,
             username: host.username.clone(),
             auth_method: auth_str(host.auth_method).to_string(),
+            key_id: host.key_id.map(|id| id.to_string()),
             tags: host.tags.clone(),
             jump_host_ids: host.jump_hosts.iter().map(ToString::to_string).collect(),
             last_connected_at: host.last_connected_at,
@@ -160,6 +164,8 @@ pub struct HostInputDto {
     pub port: u16,
     pub username: Option<String>,
     pub auth_method: String,
+    #[serde(default)]
+    pub key_id: Option<String>,
     #[serde(default)]
     pub tags: Vec<String>,
     #[serde(default)]
@@ -239,11 +245,10 @@ pub async fn vault_create(
 
     // Argon2id at 64 MiB must not run on an async worker thread.
     let password = Zeroizing::new(password);
-    let created = tokio::task::spawn_blocking(move || {
-        Vault::create(&password, KdfParams::default())
-    })
-    .await
-    .map_err(|_| CommandError::new("vault", "pembuatan vault gagal"))??;
+    let created =
+        tokio::task::spawn_blocking(move || Vault::create(&password, KdfParams::default()))
+            .await
+            .map_err(|_| CommandError::new("vault", "pembuatan vault gagal"))??;
 
     let (vault, material, recovery) = created;
     let recovery_blob = vault.wrap_for_recovery(&recovery)?;
@@ -300,14 +305,17 @@ pub async fn groups_list(state: State<'_, AppState>) -> CmdResult<Vec<GroupDto>>
 }
 
 #[tauri::command]
-pub async fn group_create(
-    state: State<'_, AppState>,
-    input: GroupInputDto,
-) -> CmdResult<GroupDto> {
+pub async fn group_create(state: State<'_, AppState>, input: GroupInputDto) -> CmdResult<GroupDto> {
     state.with_vault(|_| ())?;
     let repo = GroupRepo::new(state.db.pool());
     let group = repo
-        .create(None, &input.name, &input.code, &input.color, &GroupDefaults::default())
+        .create(
+            None,
+            &input.name,
+            &input.code,
+            &input.color,
+            &GroupDefaults::default(),
+        )
         .await?;
     Ok(GroupDto {
         id: group.id.to_string(),
@@ -320,7 +328,10 @@ pub async fn group_create(
 }
 
 #[tauri::command]
-pub async fn hosts_list(state: State<'_, AppState>, query: Option<String>) -> CmdResult<Vec<HostDto>> {
+pub async fn hosts_list(
+    state: State<'_, AppState>,
+    query: Option<String>,
+) -> CmdResult<Vec<HostDto>> {
     state.with_vault(|_| ())?;
     let repo = HostRepo::new(state.db.pool());
     let hosts = repo
@@ -375,6 +386,23 @@ pub async fn host_upsert(state: State<'_, AppState>, input: HostInputDto) -> Cmd
         host.identity_id = previous.identity_id;
     }
 
+    // Toggling auth to password and back must not silently drop the key the user
+    // already chose, so an omitted key keeps the previous one.
+    host.key_id = match input.key_id.as_deref().filter(|raw| !raw.is_empty()) {
+        Some(raw) => {
+            let key_id = KeyId::parse(raw).map_err(|_| bad_input("id kunci tidak valid"))?;
+            KeyRepo::new(state.db.pool())
+                .get(key_id)
+                .await
+                .map_err(|_| bad_input("kunci tidak ditemukan di keychain"))?;
+            Some(key_id)
+        }
+        None => host.key_id,
+    };
+    if host.auth_method == AuthMethod::Key && host.key_id.is_none() {
+        return Err(bad_input("pilih kunci dari keychain untuk metode ini"));
+    }
+
     repo.upsert(&host).await?;
     Ok(HostDto::from(&host))
 }
@@ -385,6 +413,157 @@ pub async fn host_delete(state: State<'_, AppState>, id: String) -> CmdResult<()
     let id = HostId::parse(&id).map_err(|_| bad_input("id host tidak valid"))?;
     HostRepo::new(state.db.pool()).soft_delete(id).await?;
     Ok(())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyDto {
+    pub id: String,
+    pub label: String,
+    pub algorithm: String,
+    pub public_key: String,
+    pub fingerprint: String,
+    /// True when the file arrived passphrase-protected. The stored body itself
+    /// is always unencrypted, because the vault is the lock.
+    pub has_passphrase: bool,
+    pub created_at: i64,
+}
+
+impl From<&lintas_store::StoredKey> for KeyDto {
+    fn from(key: &lintas_store::StoredKey) -> Self {
+        Self {
+            id: key.id.to_string(),
+            label: key.label.clone(),
+            algorithm: key.algorithm.clone(),
+            public_key: key.public_key.clone(),
+            fingerprint: key.fingerprint_sha256.clone(),
+            has_passphrase: key.has_passphrase,
+            created_at: key.created_at,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyGenerateInput {
+    pub label: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyImportInput {
+    pub label: String,
+    pub private_key: String,
+    #[serde(default)]
+    pub passphrase: Option<String>,
+}
+
+fn keychain_error(error: keychain::KeychainError) -> CommandError {
+    use keychain::KeychainError;
+    let code = match error {
+        KeychainError::Empty => "bad_input",
+        KeychainError::TooLarge => "bad_input",
+        KeychainError::Malformed => "bad_key",
+        KeychainError::PassphraseRequired => "passphrase_required",
+        KeychainError::WrongPassphrase => "bad_passphrase",
+        KeychainError::Generate => "key_generate",
+    };
+    CommandError::new(code, error.to_string())
+}
+
+/// Seals a field and stores a key row. Shared by generate and import so the two
+/// paths cannot drift on AAD or on which columns get sealed.
+async fn persist_key(
+    state: &AppState,
+    label: &str,
+    parsed: keychain::ParsedKey,
+) -> CmdResult<KeyDto> {
+    let label = label.trim().to_string();
+    if label.is_empty() {
+        return Err(bad_input("label kunci wajib diisi"));
+    }
+    let id = KeyId::new();
+    let row = id.to_string();
+
+    let private_key_enc = state.with_vault(|vault| {
+        vault.seal_field(
+            &FieldAad::new("ssh_keys", "private_key_enc", &row),
+            parsed.private_key.as_bytes(),
+        )
+    })??;
+    let passphrase_enc = match parsed.passphrase.as_deref() {
+        Some(passphrase) => Some(state.with_vault(|vault| {
+            vault.seal_field(
+                &FieldAad::new("ssh_keys", "passphrase_enc", &row),
+                passphrase.as_bytes(),
+            )
+        })??),
+        None => None,
+    };
+
+    let repo = KeyRepo::new(state.db.pool());
+    repo.insert(&NewKey {
+        id,
+        label: &label,
+        algorithm: &parsed.algorithm,
+        public_key: &parsed.public_key,
+        fingerprint_sha256: &parsed.fingerprint_sha256,
+        private_key_enc: &private_key_enc,
+        passphrase_enc: passphrase_enc.as_deref(),
+    })
+    .await?;
+
+    Ok(KeyDto::from(&repo.get(id).await?))
+}
+
+#[tauri::command]
+pub async fn keys_list(state: State<'_, AppState>) -> CmdResult<Vec<KeyDto>> {
+    state.with_vault(|_| ())?;
+    Ok(KeyRepo::new(state.db.pool())
+        .list()
+        .await?
+        .iter()
+        .map(KeyDto::from)
+        .collect())
+}
+
+#[tauri::command]
+pub async fn key_generate(
+    state: State<'_, AppState>,
+    input: KeyGenerateInput,
+) -> CmdResult<KeyDto> {
+    state.with_vault(|_| ())?;
+    let parsed = keychain::generate_ed25519().map_err(keychain_error)?;
+    persist_key(&state, &input.label, parsed).await
+}
+
+#[tauri::command]
+pub async fn key_import(state: State<'_, AppState>, input: KeyImportInput) -> CmdResult<KeyDto> {
+    state.with_vault(|_| ())?;
+    // Parsing runs Argon2 only for passphrase-protected keys, which is slow
+    // enough to matter, and both key parsing and KDF work block.
+    let parsed = tokio::task::spawn_blocking(move || {
+        keychain::parse(&input.private_key, input.passphrase.as_deref())
+    })
+    .await
+    .map_err(|_| CommandError::new("key_import", "impor kunci gagal"))?
+    .map_err(keychain_error)?;
+    persist_key(&state, &input.label, parsed).await
+}
+
+#[tauri::command]
+pub async fn key_delete(state: State<'_, AppState>, id: String) -> CmdResult<()> {
+    state.with_vault(|_| ())?;
+    let id = KeyId::parse(&id).map_err(|_| bad_input("id kunci tidak valid"))?;
+    KeyRepo::new(state.db.pool())
+        .soft_delete(id)
+        .await
+        .map_err(|error| match error {
+            lintas_store::StoreError::Invalid(_) => {
+                CommandError::new("key_in_use", "kunci masih dipakai host")
+            }
+            other => other.into(),
+        })
 }
 /// Known hosts, backed by the same SQLite table the UI shows.
 struct StoreKnownHosts {
@@ -427,7 +606,13 @@ impl KnownHostVerifier for StoreKnownHosts {
         presented: &HostKeyFingerprint,
     ) -> Result<(), SshError> {
         KnownHostRepo::new(&self.pool)
-            .accept(host, port, &presented.key_type, &presented.public_key, &presented.sha256)
+            .accept(
+                host,
+                port,
+                &presented.key_type,
+                &presented.public_key,
+                &presented.sha256,
+            )
             .await
             .map_err(|error| SshError::Connect(error.to_string()))
     }
@@ -508,7 +693,7 @@ pub async fn session_open_ssh(
     state.with_vault(|_| ())?;
 
     let id = HostId::parse(&host_id).map_err(|_| bad_input("id host tidak valid"))?;
-    let (session, connection) = connect_ssh(&state.db, id, cols, rows, password).await?;
+    let (session, connection) = connect_ssh(&state, id, cols, rows, password).await?;
 
     Ok(spawn_ssh(
         app,
@@ -522,13 +707,14 @@ pub async fn session_open_ssh(
 /// The connection path the command uses, without any Tauri types, so it can be
 /// tested against a real sshd.
 pub(crate) async fn connect_ssh(
-    db: &lintas_store::Database,
+    state: &AppState,
     id: HostId,
     cols: u16,
     rows: u16,
     password: Option<String>,
 ) -> CmdResult<(lintas_ssh::Session, Connection)> {
-    let host = HostRepo::new(db.pool()).get(id).await?;
+    state.with_vault(|_| ())?;
+    let host = HostRepo::new(state.db.pool()).get(id).await?;
 
     if !host.jump_hosts.is_empty() {
         return Err(CommandError::new(
@@ -543,15 +729,38 @@ pub(crate) async fn connect_ssh(
         .filter(|value| !value.trim().is_empty())
         .ok_or_else(|| CommandError::new("username_required", "host belum punya username"))?;
 
-    let secret = match host.auth_method {
-        AuthMethod::Password | AuthMethod::Prompt => password
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| CommandError::new("password_required", "password diperlukan"))?,
+    let auth = match host.auth_method {
+        AuthMethod::Password | AuthMethod::Prompt => {
+            let password = password
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| CommandError::new("password_required", "password diperlukan"))?;
+            AuthMaterial::Password(Zeroizing::new(password))
+        }
         AuthMethod::Key => {
-            return Err(CommandError::new(
-                "unsupported",
-                "autentikasi kunci menunggu modul keychain (M2)",
-            ));
+            let key_id = host.key_id.ok_or_else(|| {
+                CommandError::new(
+                    "key_required",
+                    "host ini memakai kunci tapi belum memilihnya",
+                )
+            })?;
+            let blob = KeyRepo::new(state.db.pool())
+                .private_key_enc(key_id)
+                .await
+                .map_err(|error| match error {
+                    lintas_store::StoreError::NotFound => CommandError::new(
+                        "key_required",
+                        "kunci host ini sudah tidak ada di keychain",
+                    ),
+                    other => other.into(),
+                })?;
+            let row = key_id.to_string();
+            let aad = FieldAad::new("ssh_keys", "private_key_enc", &row);
+            let plaintext = state.with_vault(|vault| vault.open_field(&aad, &blob))??;
+            let text = String::from_utf8(plaintext.to_vec())
+                .map_err(|_| CommandError::new("bad_key", "kunci tersimpan rusak"))?;
+            AuthMaterial::Key {
+                private_key: Zeroizing::new(text),
+            }
         }
         AuthMethod::Agent => {
             return Err(CommandError::new(
@@ -568,7 +777,7 @@ pub(crate) async fn connect_ssh(
     };
 
     let verifier = Arc::new(StoreKnownHosts {
-        pool: db.pool().clone(),
+        pool: state.db.pool().clone(),
     });
     let engine = Engine::new(
         verifier,
@@ -585,7 +794,7 @@ pub(crate) async fn connect_ssh(
                 port: host.port,
                 username,
             },
-            auth: AuthMaterial::Password(Zeroizing::new(secret)),
+            auth,
         }],
         terminal: TerminalSize {
             cols: u32::from(cols),
@@ -665,9 +874,7 @@ mod tests {
 
     /// `(Session, Connection)` has no Debug impl on purpose, so unwrap_err cannot
     /// be used here.
-    async fn expect_error(
-        result: CmdResult<(lintas_ssh::Session, Connection)>,
-    ) -> CommandError {
+    async fn expect_error(result: CmdResult<(lintas_ssh::Session, Connection)>) -> CommandError {
         match result {
             Ok(_) => panic!("expected the connection to fail"),
             Err(error) => error,
@@ -675,7 +882,41 @@ mod tests {
     }
 
     fn env_u16(name: &str) -> Option<u16> {
-        std::env::var(name).ok().and_then(|value| value.parse().ok())
+        std::env::var(name)
+            .ok()
+            .and_then(|value| value.parse().ok())
+    }
+
+    /// A vault is part of the connect path now, not just the IPC wrapper: key
+    /// material is sealed at rest, so a locked state must not connect.
+    fn unlocked(db: Database) -> AppState {
+        let state = AppState::new(db, std::path::PathBuf::from("/tmp/opencode/lintas-test"));
+        let (vault, _material, _recovery) =
+            Vault::create("test-pw", KdfParams::fast_for_tests()).unwrap();
+        state.set_vault(Some(vault));
+        state
+    }
+
+    async fn read_marker(session: &mut lintas_ssh::Session, marker: &str) -> String {
+        session
+            .write(format!("printf '{marker}-%s\\n' 7\r").as_bytes())
+            .await
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let mut collected = String::new();
+        while Instant::now() < deadline {
+            match tokio::time::timeout(Duration::from_millis(500), session.recv()).await {
+                Ok(Some(chunk)) => {
+                    collected.push_str(&String::from_utf8_lossy(&chunk));
+                    if collected.contains(&format!("{marker}-7")) {
+                        break;
+                    }
+                }
+                Ok(None) => break,
+                Err(_) => {}
+            }
+        }
+        collected
     }
 
     /// The full path the UI takes: host row in SQLite, password auth, host key
@@ -690,8 +931,8 @@ mod tests {
         let password =
             std::env::var("LINTAS_TEST_SSH_PASSWORD").unwrap_or_else(|_| "lintas-test-pw".into());
 
-        let db = Database::in_memory().await.unwrap();
-        let repo = HostRepo::new(db.pool());
+        let state = unlocked(Database::in_memory().await.unwrap());
+        let repo = HostRepo::new(state.db.pool());
         let mut host = Host::new("fixture", "127.0.0.1");
         host.port = port;
         host.username = Some(user);
@@ -701,42 +942,33 @@ mod tests {
         // First attempt: the key is unknown, so the connection must abort and hand
         // back the fingerprint.
         let error =
-            expect_error(connect_ssh(&db, host.id, 100, 30, Some(password.clone())).await).await;
+            expect_error(connect_ssh(&state, host.id, 100, 30, Some(password.clone())).await).await;
         assert_eq!(error.code, "host_key_unknown");
         let presented = error.presented.expect("fingerprint must be reported");
         assert_eq!(presented.key_type, "ssh-ed25519");
         assert!(presented.sha256.starts_with("SHA256:"));
-        assert!(!presented.public_key.is_empty(), "public key must be captured");
+        assert!(
+            !presented.public_key.is_empty(),
+            "public key must be captured"
+        );
 
         // Trusting it is exactly what the dialog does.
-        KnownHostRepo::new(db.pool())
-            .accept("127.0.0.1", port, &presented.key_type, &presented.public_key, &presented.sha256)
+        KnownHostRepo::new(state.db.pool())
+            .accept(
+                "127.0.0.1",
+                port,
+                &presented.key_type,
+                &presented.public_key,
+                &presented.sha256,
+            )
             .await
             .unwrap();
 
-        let (mut session, _connection) = connect_ssh(&db, host.id, 100, 30, Some(password))
+        let (mut session, _connection) = connect_ssh(&state, host.id, 100, 30, Some(password))
             .await
             .expect("second attempt should connect");
 
-        session
-            .write(b"printf 'ssh-marker-%s\\n' 7\r")
-            .await
-            .unwrap();
-
-        let deadline = Instant::now() + Duration::from_secs(15);
-        let mut collected = String::new();
-        while Instant::now() < deadline {
-            match tokio::time::timeout(Duration::from_millis(500), session.recv()).await {
-                Ok(Some(chunk)) => {
-                    collected.push_str(&String::from_utf8_lossy(&chunk));
-                    if collected.contains("ssh-marker-7") {
-                        break;
-                    }
-                }
-                Ok(None) => break,
-                Err(_) => {}
-            }
-        }
+        let collected = read_marker(&mut session, "ssh-marker").await;
         assert!(
             collected.contains("ssh-marker-7"),
             "shell never echoed the marker: {collected:?}"
@@ -745,30 +977,132 @@ mod tests {
         session.close().await;
     }
 
+    /// Import, seal, store, then authenticate with the stored key. This is the
+    /// keychain path end to end against a server that refuses passwords.
+    #[tokio::test]
+    async fn an_imported_key_authenticates_against_a_key_only_server() {
+        let Ok(path) = std::env::var("LINTAS_TEST_SSH_KEY") else {
+            eprintln!("skipping: LINTAS_TEST_SSH_KEY is not set");
+            return;
+        };
+        let Some(port) = env_u16("LINTAS_TEST_SSH_PORT") else {
+            eprintln!("skipping: LINTAS_TEST_SSH_PORT is not set");
+            return;
+        };
+        let user = std::env::var("LINTAS_TEST_SSH_USER").unwrap_or_else(|_| "lintastest".into());
+
+        let state = unlocked(Database::in_memory().await.unwrap());
+        let body = std::fs::read_to_string(&path).unwrap();
+        let parsed = keychain::parse(&body, None).unwrap();
+        let imported = persist_key(&state, "fixture", parsed).await.unwrap();
+
+        let key_id = KeyId::parse(&imported.id).unwrap();
+        let mut host = Host::new("key-fixture", "127.0.0.1");
+        host.port = port;
+        host.username = Some(user);
+        host.auth_method = AuthMethod::Key;
+        host.key_id = Some(key_id);
+        HostRepo::new(state.db.pool()).upsert(&host).await.unwrap();
+
+        let error = expect_error(connect_ssh(&state, host.id, 100, 30, None).await).await;
+        assert_eq!(error.code, "host_key_unknown");
+        let presented = error.presented.expect("fingerprint must be reported");
+        KnownHostRepo::new(state.db.pool())
+            .accept(
+                "127.0.0.1",
+                port,
+                &presented.key_type,
+                &presented.public_key,
+                &presented.sha256,
+            )
+            .await
+            .unwrap();
+
+        let (mut session, _connection) = connect_ssh(&state, host.id, 100, 30, None)
+            .await
+            .expect("key auth should connect");
+        let collected = read_marker(&mut session, "key-marker").await;
+        assert!(
+            collected.contains("key-marker-7"),
+            "shell never echoed the marker: {collected:?}"
+        );
+        session.close().await;
+    }
+
+    #[tokio::test]
+    async fn the_sealed_key_never_appears_in_the_row() {
+        let state = unlocked(Database::in_memory().await.unwrap());
+        let parsed = keychain::generate_ed25519().unwrap();
+        let fingerprint = parsed.fingerprint_sha256.clone();
+        let dto = persist_key(&state, "generated", parsed).await.unwrap();
+
+        let key_id = KeyId::parse(&dto.id).unwrap();
+        let blob = KeyRepo::new(state.db.pool())
+            .private_key_enc(key_id)
+            .await
+            .unwrap();
+        assert!(!String::from_utf8_lossy(&blob).contains("PRIVATE KEY"));
+        let aad = FieldAad::new("ssh_keys", "private_key_enc", &dto.id);
+        let opened = state
+            .with_vault(|vault| vault.open_field(&aad, &blob))
+            .unwrap()
+            .unwrap();
+        assert!(String::from_utf8_lossy(&opened).contains("BEGIN OPENSSH PRIVATE KEY"));
+        assert_eq!(dto.fingerprint, fingerprint);
+    }
+
+    #[tokio::test]
+    async fn a_key_host_without_a_key_is_refused_by_the_repository() {
+        let state = unlocked(Database::in_memory().await.unwrap());
+        let mut host = Host::new("no-key", "127.0.0.1");
+        host.port = 1;
+        host.username = Some("ops".into());
+        host.auth_method = AuthMethod::Key;
+
+        // The domain type refuses the row, so a keyless key-host cannot reach
+        // the connect path at all.
+        assert!(matches!(
+            HostRepo::new(state.db.pool()).upsert(&host).await,
+            Err(lintas_store::StoreError::Invalid(_))
+        ));
+    }
+
     #[tokio::test]
     async fn a_password_host_without_a_password_is_refused_before_connecting() {
-        let db = Database::in_memory().await.unwrap();
-        let repo = HostRepo::new(db.pool());
+        let state = unlocked(Database::in_memory().await.unwrap());
         let mut host = Host::new("no-secret", "127.0.0.1");
         host.port = 1; // would fail with a network error if we tried to connect
         host.username = Some("ops".into());
         host.auth_method = AuthMethod::Password;
-        repo.upsert(&host).await.unwrap();
+        HostRepo::new(state.db.pool()).upsert(&host).await.unwrap();
 
-        let error = expect_error(connect_ssh(&db, host.id, 80, 24, None).await).await;
+        let error = expect_error(connect_ssh(&state, host.id, 80, 24, None).await).await;
         assert_eq!(error.code, "password_required");
     }
 
     #[tokio::test]
-    async fn key_authentication_reports_its_milestone_instead_of_hanging() {
+    async fn a_locked_vault_cannot_start_a_session() {
         let db = Database::in_memory().await.unwrap();
-        let repo = HostRepo::new(db.pool());
-        let mut host = Host::new("key-host", "127.0.0.1");
+        let state = AppState::new(db, std::path::PathBuf::from("/tmp/opencode/lintas-test"));
+        let mut host = Host::new("locked", "127.0.0.1");
+        host.username = Some("ops".into());
+        host.auth_method = AuthMethod::Password;
+        HostRepo::new(state.db.pool()).upsert(&host).await.unwrap();
+
+        let error =
+            expect_error(connect_ssh(&state, host.id, 80, 24, Some("x".into())).await).await;
+        assert_eq!(error.code, "vault_locked");
+    }
+
+    #[tokio::test]
+    async fn key_authentication_reports_its_milestone_instead_of_hanging() {
+        let state = unlocked(Database::in_memory().await.unwrap());
+        let mut host = Host::new("agent-host", "127.0.0.1");
         host.username = Some("ops".into());
         host.auth_method = AuthMethod::Agent;
-        repo.upsert(&host).await.unwrap();
+        HostRepo::new(state.db.pool()).upsert(&host).await.unwrap();
 
-        let error = expect_error(connect_ssh(&db, host.id, 80, 24, None).await).await;
+        let error = expect_error(connect_ssh(&state, host.id, 80, 24, None).await).await;
         assert_eq!(error.code, "unsupported");
     }
 }

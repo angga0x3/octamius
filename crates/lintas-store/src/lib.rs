@@ -14,6 +14,7 @@ pub mod repo;
 pub use db::Database;
 pub use error::{Result, StoreError};
 pub use repo::hosts::{HostFilter, HostRepo};
+pub use repo::keys::{KeyRepo, NewKey, StoredKey};
 pub use repo::known_hosts::KnownHostRepo;
 pub use repo::vault_keys::{StoredVaultKey, VaultKeyRepo};
 /// Re-exported so downstream crates do not need to depend on sqlx directly and

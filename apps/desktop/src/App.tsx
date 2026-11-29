@@ -6,6 +6,7 @@ import { CommandPalette } from "./features/palette/CommandPalette";
 import { SettingsView } from "./features/settings/SettingsView";
 import { HostForm } from "./features/hosts/HostForm";
 import { HostsView } from "./features/hosts/HostsView";
+import { KeychainView } from "./features/keychain/KeychainView";
 import { LineForm } from "./features/hosts/LineForm";
 import { PlanView } from "./features/session/PlanView";
 import { SessionLayer } from "./features/session/SessionLayer";
@@ -89,7 +90,13 @@ export function App() {
           ) : (
             <>
               <div className="layer" hidden={activeTab?.kind !== "home"}>
-                {view === "settings" ? <SettingsView /> : <HostsView />}
+                {view === "settings" ? (
+                  <SettingsView />
+                ) : view === "keychain" ? (
+                  <KeychainView />
+                ) : (
+                  <HostsView />
+                )}
               </div>
               {planHostId ? (
                 <div className="layer">

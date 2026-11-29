@@ -105,6 +105,36 @@ jobs:
           pnpm --filter @lintas/desktop test
           pnpm --filter @lintas/desktop build
 
+  # The UI checks run the built bundle in Chromium against the demo bridge. They
+  # exist because a component that typechecks can still dead-end on click.
+  ui-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @lintas/desktop build
+      - name: Install Playwright
+        run: |
+          python3 -m pip install --user playwright
+          python3 -m playwright install --with-deps chromium
+      - name: Click through the UI
+        run: |
+          mkdir -p shots
+          (cd apps/desktop/dist && python3 -m http.server 4173 >/dev/null 2>&1 &)
+          sleep 2
+          python3 tests/ui/smoke.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ui-shots
+          path: shots/
+          if-no-files-found: warn
+
   integration-ssh:
     runs-on: ubuntu-latest
     steps:
@@ -141,6 +171,16 @@ jobs:
         with:
           workspaces: "apps/desktop/src-tauri -> target"
       - run: pnpm install --frozen-lockfile
+
+      # The shell crate is excluded from the workspace, so its unit tests only run
+      # here. Compiling the frontend first is a requirement: the Tauri build script
+      # refuses to start when frontendDist is missing.
+      - name: Build the frontend the shell crate embeds
+        run: pnpm --filter @lintas/desktop build
+
+      - name: Test the shell crate
+        working-directory: apps/desktop/src-tauri
+        run: cargo test --release --lib
 
       - name: Build the NSIS installer
         working-directory: apps/desktop

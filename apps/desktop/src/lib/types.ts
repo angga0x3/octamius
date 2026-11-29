@@ -8,6 +8,7 @@ export interface HostDto {
   port: number;
   username: string | null;
   authMethod: AuthMethod;
+  keyId: string | null;
   tags: string[];
   jumpHostIds: string[];
   lastConnectedAt: number | null;
@@ -30,6 +31,7 @@ export interface HostInput {
   port: number;
   username: string | null;
   authMethod: AuthMethod;
+  keyId: string | null;
   tags: string[];
   jumpHostIds: string[];
 }
@@ -38,6 +40,26 @@ export interface GroupInput {
   name: string;
   code: string;
   color: string;
+}
+
+export interface KeyDto {
+  id: string;
+  label: string;
+  algorithm: string;
+  publicKey: string;
+  fingerprint: string;
+  hasPassphrase: boolean;
+  createdAt: number;
+}
+
+export interface KeyGenerateInput {
+  label: string;
+}
+
+export interface KeyImportInput {
+  label: string;
+  privateKey: string;
+  passphrase?: string | null;
 }
 
 export interface VaultStatus {

@@ -2,7 +2,7 @@ import { create } from "zustand";
 
 import { api, IpcError, IS_TAURI } from "./lib/ipc";
 import { listShells, type ShellProfile } from "./lib/session";
-import type { GroupDto, GroupInput, HostDto, HostInput } from "./lib/types";
+import type { GroupDto, GroupInput, HostDto, HostInput, KeyDto, KeyImportInput } from "./lib/types";
 import { applyAccent, applyTheme } from "./theme";
 
 export type View = "hosts" | "keychain" | "tunnels" | "snippets" | "settings";
@@ -39,6 +39,7 @@ interface AppState {
   status: Status;
   hosts: HostDto[];
   groups: GroupDto[];
+  keys: KeyDto[];
   query: string;
   lineFilter: string | null;
   tagFilter: string | null;
@@ -74,6 +75,9 @@ interface AppState {
   saveHost: (input: HostInput) => Promise<void>;
   deleteHost: (id: string) => Promise<void>;
   createGroup: (input: GroupInput) => Promise<void>;
+  generateKey: (label: string) => Promise<KeyDto>;
+  importKey: (input: KeyImportInput) => Promise<KeyDto>;
+  deleteKey: (id: string) => Promise<void>;
   openPlan: (hostId: string) => void;
   activateTab: (id: string) => void;
   closeTab: (id: string) => void;
@@ -100,6 +104,7 @@ export const useStore = create<AppState>()((set, get) => ({
   status: "loading",
   hosts: [],
   groups: [],
+  keys: [],
   query: "",
   lineFilter: null,
   tagFilter: null,
@@ -161,6 +166,7 @@ export const useStore = create<AppState>()((set, get) => ({
       status: "locked",
       hosts: [],
       groups: [],
+      keys: [],
       tabs: [HOME_TAB],
       activeTabId: "home",
       view: "hosts",
@@ -171,10 +177,15 @@ export const useStore = create<AppState>()((set, get) => ({
   },
 
   refresh: async () => {
-    const [groups, hosts] = await Promise.all([api.groupsList(), api.hostsList()]);
+    const [groups, hosts, keys] = await Promise.all([
+      api.groupsList(),
+      api.hostsList(),
+      api.keysList(),
+    ]);
     set((state) => ({
       groups,
       hosts,
+      keys,
       selectedHostId:
         state.selectedHostId && hosts.some((host) => host.id === state.selectedHostId)
           ? state.selectedHostId
@@ -225,6 +236,30 @@ export const useStore = create<AppState>()((set, get) => ({
       const group = await api.groupCreate(input);
       set((state) => ({ groups: [...state.groups, group], lineForm: false, lineFilter: group.id }));
       get().toast("ok", `Line ${input.name} dibuat.`);
+    } catch (error) {
+      get().toast("err", message(error));
+    }
+  },
+
+  generateKey: async (label) => {
+    const key = await api.keyGenerate({ label });
+    set((state) => ({ keys: [...state.keys, key] }));
+    get().toast("ok", `Kunci ${key.label} dibuat.`);
+    return key;
+  },
+
+  importKey: async (input) => {
+    const key = await api.keyImport(input);
+    set((state) => ({ keys: [...state.keys, key] }));
+    get().toast("ok", `Kunci ${key.label} diimpor.`);
+    return key;
+  },
+
+  deleteKey: async (id) => {
+    try {
+      await api.keyDelete(id);
+      set((state) => ({ keys: state.keys.filter((key) => key.id !== id) }));
+      get().toast("info", "Kunci dihapus.");
     } catch (error) {
       get().toast("err", message(error));
     }

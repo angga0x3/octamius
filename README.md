@@ -3,9 +3,10 @@
 An SSH client and terminal manager for Windows. Open source, local first, no account
 required, no telemetry.
 
-Status: **M0 scaffold**. The cryptography, storage schema and importers are real and
-tested. The terminal, SFTP and tunnel transports are interfaces with no engine behind
-them yet, and the desktop shell has not been built.
+Status: **M2, keychain**. The vault, the SQLite schema, the importers, the SSH engine, the
+terminal and the keychain are implemented and tested against a real OpenSSH server. SFTP
+and tunnels are still contracts. A Windows installer is built by CI on every push to
+`main`.
 
 ## Why this exists
 
@@ -19,15 +20,17 @@ server in phase 2 instead of a subscription.
 | Area | State |
 |---|---|
 | `lintas-vault` (Argon2id, XChaCha20-Poly1305, DEK, recovery key) | Implemented, KAT-verified against libargon2 and libsodium |
-| `lintas-store` (SQLite schema, migrations, host/group/known-host repositories) | Implemented, 21 tests |
+| `lintas-store` (SQLite schema, migrations, host/group/known-host/key repositories) | Implemented, 26 tests |
 | `lintas-import` (`~/.ssh/config`, PuTTY `.ppk` parse) | Implemented, 24 tests |
 | `lintas-core` (domain types, secret wrapper) | Implemented |
 | `lintas-ssh` (russh engine, host key policy, jump chains, batching) | Implemented, 6 tests against a real sshd |
 | `apps/desktop` (React + Tauri shell, lock, host board, route map, palette) | Implemented for host management |
-| SSH and local terminal in the UI (xterm.js, raw IPC channel, ack backpressure) | Implemented; password auth only |
-| `lintas-sftp`, `lintas-pty`, `lintas-platform` | Contracts only |
-| Desktop UI (lock, hosts, plan, settings) | Implemented, 23 UI checks |
-| Key/agent auth, SFTP, jump hosts, tunnels in the UI | Not wired; contracts and engine only |
+| SSH and local terminal in the UI (xterm.js, raw IPC channel, ack backpressure) | Implemented; password and key auth |
+| Keychain (Ed25519 generation, OpenSSH/PEM/PPK import, sealed at rest) | Implemented, 7 unit tests plus key auth against a real sshd; PPK and passphrase keys are converted at import |
+| `lintas-platform` | Contracts only |
+| `lintas-sftp`, `lintas-pty` | PTY implemented; SFTP is a contract |
+| Desktop UI (lock, hosts, keychain, plan, settings) | Implemented, 37 UI checks |
+| Agent auth, SFTP, jump hosts, tunnels in the UI | Not wired; contracts and engine only |
 
 Test suite: 106 unit tests (`cargo test --workspace`) plus 6 integration tests against a
 real OpenSSH server:
@@ -59,8 +62,8 @@ pnpm tauri dev    # the real shell; needs the Tauri prerequisites for your OS
 ```
 
 Outside the Tauri shell the UI talks to a demo bridge in memory and says so in the status
-bar. Inside the shell the same calls hit the SQLite vault through the nine Tauri commands
-in `apps/desktop/src-tauri/src/commands.rs`.
+bar. Inside the shell the same calls hit the SQLite vault through the Tauri commands in
+`apps/desktop/src-tauri/src/commands.rs`.
 
 The Windows desktop app lives in `apps/desktop` and is excluded from the workspace so
 the core crates stay buildable on any host. It needs the Tauri prerequisites for
@@ -73,9 +76,9 @@ crates/lintas-core      domain types, no I/O
 crates/lintas-vault     Argon2id KDF, XChaCha20-Poly1305 field sealing, DEK rotation
 crates/lintas-store     SQLite, migrations, repositories
 crates/lintas-import    ssh_config and PPK parsers
-crates/lintas-ssh       engine contract (russh lands in M1)
+crates/lintas-ssh       russh engine: host key policy, batching, sessions
 crates/lintas-sftp      SFTP contract, transfer bookkeeping
-crates/lintas-pty       shell profiles, PTY session contract
+crates/lintas-pty       shell detection and PTY sessions (ConPTY on Windows)
 crates/lintas-platform  OS traits: PTY backend, secret store, biometric gate
 docs/adr                architecture decisions
 docs/architecture       how the pieces fit

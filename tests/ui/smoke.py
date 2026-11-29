@@ -18,7 +18,12 @@ def step(name, ok, detail=""):
 
 with sync_playwright() as p:
     browser = p.chromium.launch(args=["--force-color-profile=srgb"])
-    page = browser.new_page(viewport={"width": 1440, "height": 900}, device_scale_factor=1)
+    context = browser.new_context(
+        viewport={"width": 1440, "height": 900},
+        device_scale_factor=1,
+        permissions=["clipboard-read", "clipboard-write"],
+    )
+    page = context.new_page()
     page.on("console", lambda m: out["console"].append(f"{m.type}: {m.text}"))
     page.on("pageerror", lambda e: out["console"].append(f"pageerror: {e}"))
 
@@ -117,6 +122,60 @@ with sync_playwright() as p:
          f"{tabs_before} -> {page.locator('.tab').count()} tabs")
     page.locator(".tab.home").click()
     page.wait_for_timeout(150)
+
+    # keychain
+    page.locator(".tab.home").click()
+    page.locator(".side .nav", has_text="Keychain").first.click()
+    page.wait_for_selector(".keylist", timeout=3000)
+    step("keychain lists keys", page.locator(".krow").count() == 2, f"{page.locator('.krow').count()} rows")
+    step("fingerprints render in mono", page.locator(".kfp").first.inner_text().startswith("SHA256:"))
+    step("an in-use key cannot be deleted", page.locator('[aria-label="Hapus kunci deploy-ed25519"]').is_disabled())
+    page.screenshot(path="shots/11-keychain.png")
+
+    page.get_by_role("button", name="Buat kunci").first.click()
+    page.wait_for_selector(".modal")
+    page.fill("#k-label", "smoke-generated")
+    page.locator(".modal .btn.pri").click()
+    page.wait_for_timeout(400)
+    step("generate adds a key", page.locator(".krow").count() == 3, f"{page.locator('.krow').count()} rows")
+    step("modal closes after generate", page.locator(".modal").count() == 0)
+
+    page.locator('[aria-label="Salin public key smoke-generated"]').click()
+    page.wait_for_timeout(200)
+    step("copy reports success", "disalin" in page.locator(".toast").last.inner_text(),
+         page.locator(".toast").last.inner_text())
+
+    page.get_by_role("button", name="Impor kunci").first.click()
+    page.wait_for_selector(".modal")
+    step("import form starts with an empty file label",
+         "belum ada berkas" in page.locator(".modal").inner_text())
+    page.locator(".modal .btn.pri").click()
+    page.wait_for_timeout(200)
+    step("empty import shows validation", len(page.locator('.modal [role="alert"]').inner_text()) > 0,
+         page.locator('.modal [role="alert"]').inner_text())
+    page.fill("#k-label", "smoke-imported")
+    page.fill("#k-body", "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n-----END OPENSSH PRIVATE KEY-----")
+    page.locator(".modal .btn.pri").click()
+    page.wait_for_timeout(400)
+    step("import adds a key", page.locator(".krow").count() == 4, f"{page.locator('.krow').count()} rows")
+    page.screenshot(path="shots/12-keychain-more.png")
+
+    page.locator('[aria-label="Hapus kunci smoke-imported"]').click()
+    page.wait_for_timeout(300)
+    step("delete removes an unused key", page.locator(".krow").count() == 3, f"{page.locator('.krow').count()} rows")
+
+    # host form picks a key
+    page.locator(".side .nav", has_text="Host").first.click()
+    page.wait_for_timeout(200)
+    page.locator(".vtop .btn.pri", has_text="Host").click()
+    page.wait_for_selector(".modal")
+    page.locator(".modal .seg button", has_text="SSH key").click()
+    page.wait_for_timeout(200)
+    step("key picker appears for key auth", page.locator("#f-key").count() == 1)
+    options = page.locator("#f-key option").count()
+    step("key picker lists the keychain", options == 4, f"{options} options")
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(200)
 
     # settings + theme
     page.get_by_role("button", name="Pengaturan").first.click()
