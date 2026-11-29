@@ -202,6 +202,52 @@ jobs:
           Stop-Process -Id $proc.Id -Force
           Write-Host "app stayed alive for 8 seconds"
 
+      # A bundle that forms but never installs is a defect the artifact upload
+      # cannot see. This installs the MSI the way a deployment tool would, starts
+      # the installed binary, and removes it again.
+      - name: Install the MSI, run it, uninstall
+        shell: pwsh
+        run: |
+          $msi = Get-ChildItem apps/desktop/src-tauri/target/release/bundle/msi -Filter *.msi |
+            Select-Object -First 1
+          if (-not $msi) { throw "no MSI was produced" }
+          $log = Join-Path $PWD "msi-install.log"
+
+          $install = Start-Process msiexec.exe -Wait -PassThru -ArgumentList @(
+            "/i", "`"$($msi.FullName)`"", "/qn", "/norestart", "/l*v", "`"$log`""
+          )
+          # 3010 means "installed, reboot suggested", which is a success here.
+          if ($install.ExitCode -ne 0 -and $install.ExitCode -ne 3010) {
+            Get-Content $log -Tail 40
+            throw "msiexec install failed with $($install.ExitCode)"
+          }
+
+          $root = Join-Path $env:ProgramFiles "Lintas"
+          $exe = Get-ChildItem -Path $root -Filter *.exe -File -ErrorAction SilentlyContinue |
+            Sort-Object Length -Descending | Select-Object -First 1
+          if (-not $exe) { throw "no executable under $root after install" }
+          Write-Host "installed $($exe.FullName) ($([math]::Round($exe.Length/1MB,1)) MB)"
+
+          $app = Start-Process -FilePath $exe.FullName -PassThru
+          Start-Sleep -Seconds 8
+          if ($app.HasExited) { throw "the installed app exited with $($app.ExitCode)" }
+          Stop-Process -Id $app.Id -Force
+          Write-Host "the installed app stayed alive for 8 seconds"
+
+          $remove = Start-Process msiexec.exe -Wait -PassThru -ArgumentList @(
+            "/x", "`"$($msi.FullName)`"", "/qn", "/norestart"
+          )
+          if ($remove.ExitCode -ne 0) { throw "msiexec uninstall failed with $($remove.ExitCode)" }
+          if (Test-Path $exe.FullName) { throw "uninstall left $($exe.FullName) behind" }
+          Write-Host "uninstalled cleanly"
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: msi-install-log
+          path: msi-install.log
+          if-no-files-found: ignore
+
       - name: Report artifact sizes
         shell: pwsh
         run: |
