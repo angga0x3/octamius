@@ -1,7 +1,7 @@
 name: release
 
-# Tag driven. Requires the Tauri app in apps/desktop to exist; until then this
-# workflow is inert because no v* tag will be pushed.
+# Tag driven. `workflow_dispatch` builds without publishing so the pipeline can be
+# exercised without inventing a version.
 on:
   push:
     tags: ["v*"]
@@ -23,64 +23,56 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-
       - uses: pnpm/action-setup@v4
-        with:
-          version: 11
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: pnpm
-
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
+          workspaces: "apps/desktop/src-tauri -> target"
 
       - run: pnpm install --frozen-lockfile
 
+      # Signing is intentionally absent: Authenticode needs either SignPath
+      # Foundation (OSS) or Azure Trusted Signing, and neither can be wired before
+      # the project is public. Unsigned installers work, they just show the
+      # SmartScreen warning. The step to add is a post-build signtool invocation
+      # with the certificate thumbprint.
       - name: Build and bundle
+        if: github.event_name == 'push'
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           projectPath: apps/desktop
-          args: --target ${{ matrix.target }} ${{ github.ref_name == 'main' && '--debug' || '' }}
+          args: --target ${{ matrix.target }}
           tagName: ${{ github.ref_name }}
           releaseName: "Lintas ${{ github.ref_name }}"
           releaseDraft: true
           prerelease: false
 
-      - name: SBOM
+      - name: Build only (manual run)
+        if: github.event_name == 'workflow_dispatch'
+        working-directory: apps/desktop
+        run: pnpm exec tauri build --target ${{ matrix.target }} --bundles nsis
+
+      - name: Software bill of materials
         run: |
           cargo install cargo-cyclonedx --locked
-          cargo cyclonedx --format json --output-cdx
+          cargo cyclonedx --format json --output-cdx --manifest-path apps/desktop/src-tauri/Cargo.toml
 
       - uses: actions/upload-artifact@v4
         with:
-          name: sbom-${{ matrix.arch }}
-          path: "**/*.cdx.json"
+          name: lintas-${{ matrix.arch }}
+          path: |
+            apps/desktop/src-tauri/target/${{ matrix.target }}/release/bundle/nsis/*.exe
+            apps/desktop/src-tauri/**/*.cdx.json
+          if-no-files-found: error
 
-  sign:
-    needs: build
-    runs-on: windows-latest
-    steps:
-      - name: Authenticode signing
-        # SignPath Foundation for the OSS build, or Azure Trusted Signing.
-        # Unsigned installers show a SmartScreen warning that costs more
-        # adoption than the signing setup costs time.
-        run: echo "Configure SignPath action with the release id before enabling this job"
-
-  publish:
-    needs: [build]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/download-artifact@v4
-      - name: Update the updater manifest
-        run: echo "Merge latest.json from each arch into one manifest, then attach to the release"
-      - name: Open a winget-pkgs update PR
-        run: echo "wingetcreate update Lintas.Lintas --version ${{ github.ref_name }} --urls <installer-urls>"
+  # winget submission is a separate concern and needs a stable installer URL plus
+  # the manifest schema, so it stays manual until the first public release.

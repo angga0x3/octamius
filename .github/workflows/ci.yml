@@ -122,3 +122,52 @@ jobs:
       - name: sshd logs on failure
         if: failure()
         run: sudo cat /tmp/lintas-sshd/sshd_2222.log /tmp/lintas-sshd/sshd_2223.log || true
+
+  # Every push to main produces a runnable Windows installer, because the app is
+  # only real once it has been built by the toolchain that ships it. The smoke
+  # launch catches the failures that compile fine and die on startup: a missing
+  # WebView2 runtime, a panic in database setup, a missing asset.
+  windows-installer:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "apps/desktop/src-tauri -> target"
+      - run: pnpm install --frozen-lockfile
+
+      - name: Build the NSIS installer
+        working-directory: apps/desktop
+        run: pnpm exec tauri build --bundles nsis
+
+      - name: Smoke launch the built app
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem -Path apps/desktop/src-tauri/target/release -Filter "Lintas.exe" -Recurse | Select-Object -First 1
+          if (-not $exe) { throw "Lintas.exe was not produced" }
+          Write-Host "launching $($exe.FullName) ($([math]::Round($exe.Length/1MB,1)) MB)"
+          $proc = Start-Process -FilePath $exe.FullName -PassThru
+          Start-Sleep -Seconds 8
+          if ($proc.HasExited) { throw "app exited on startup with code $($proc.ExitCode)" }
+          Stop-Process -Id $proc.Id -Force
+          Write-Host "app stayed alive for 8 seconds"
+
+      - name: Report artifact sizes
+        shell: pwsh
+        run: |
+          Get-ChildItem -Path apps/desktop/src-tauri/target/release/bundle/nsis -Filter *.exe |
+            ForEach-Object { "{0} {1:N1} MB" -f $_.Name, ($_.Length / 1MB) }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lintas-windows-x64
+          path: |
+            apps/desktop/src-tauri/target/release/bundle/nsis/*.exe
+          if-no-files-found: error
+          retention-days: 14
