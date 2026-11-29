@@ -28,12 +28,12 @@ server in phase 2 instead of a subscription.
 | SSH and local terminal in the UI (xterm.js, raw IPC channel, ack backpressure) | Implemented; password and key auth |
 | Keychain (Ed25519 generation, OpenSSH/PEM/PPK import, sealed at rest) | Implemented, 7 unit tests plus key auth against a real sshd; PPK and passphrase keys are converted at import |
 | `lintas-platform` | Contracts only |
-| `lintas-sftp` (list, mkdir, rename, remove, streaming upload and download) | Implemented, 4 tests plus a round trip against a real sshd |
+| `lintas-sftp` (list, stat, mkdir, rename, remove, streaming upload and download, cached client) | Implemented, 4 tests plus a round trip against a real sshd |
 | `lintas-pty` | Implemented, shell detection and ConPTY on Windows |
 | Jump chains (every hop authenticated, per-hop host keys, password prompt per hop) | Implemented, 2 tests against two chained sshd instances |
 | Local port forwarding (loopback only, tied to the session, per-connection failure isolated) | Implemented, traffic round trip through a real sshd |
 | SOCKS5 dynamic forwarding (CONNECT, IPv4/IPv6/domain, remote DNS) | Implemented, 7 protocol tests plus a handshake against a real sshd |
-| Desktop UI (lock, hosts, keychain, tunnels, plan, settings, SFTP panel) | Implemented, 41 browser checks and 12 component tests |
+| Desktop UI (lock, hosts, keychain, tunnels, plan, settings, SFTP panel) | Implemented, 41 browser checks and 15 component tests |
 | Agent auth (Unix `SSH_AUTH_SOCK`, Windows OpenSSH pipe, identity walk) | Implemented, 2 tests against a real ssh-agent |
 | Remote forwarding | Not wired; contract and engine only |
 

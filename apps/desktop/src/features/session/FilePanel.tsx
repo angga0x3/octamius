@@ -20,10 +20,13 @@ import { IpcError } from "../../lib/ipc";
 import { baseName, joinPath, parentPath, sftp, type FileEntryDto } from "../../lib/sftp";
 import { useStore } from "../../store";
 
+type Upload = { local: string; remote: string };
+
 type Dialog =
   | { kind: "mkdir" }
   | { kind: "rename"; entry: FileEntryDto }
-  | { kind: "delete"; entry: FileEntryDto };
+  | { kind: "delete"; entry: FileEntryDto }
+  | { kind: "overwrite"; files: Upload[] };
 
 function message(error: unknown): string {
   if (error instanceof IpcError) return error.message;
@@ -48,6 +51,7 @@ export function FilePanel({ sessionId, onClose }: { sessionId: string; onClose: 
   const [dialogError, setDialogError] = useState("");
   const [transfer, setTransfer] = useState<string | null>(null);
   const [transferred, setTransferred] = useState(0);
+  const [pending, setPending] = useState<Upload[]>([]);
   const generation = useRef(0);
 
   const load = useCallback(
@@ -86,6 +90,22 @@ export function FilePanel({ sessionId, onClose }: { sessionId: string; onClose: 
     }
   };
 
+  const uploadAll = async (files: Upload[]) => {
+    for (const file of files) {
+      setTransfer(`naik · ${baseName(file.local)}`);
+      setTransferred(0);
+      try {
+        const written = await sftp.upload(sessionId, file.local, file.remote, setTransferred);
+        toast("ok", `${baseName(file.local)} diunggah (${formatBytes(written)}).`);
+      } catch (failure) {
+        toast("err", `unggah ${baseName(file.local)}: ${message(failure)}`);
+      }
+    }
+    setTransfer(null);
+    setPending([]);
+    await load(path);
+  };
+
   const upload = async () => {
     let picked: string | string[] | null = null;
     try {
@@ -95,21 +115,31 @@ export function FilePanel({ sessionId, onClose }: { sessionId: string; onClose: 
       return;
     }
     if (!picked) return;
-    const files = Array.isArray(picked) ? picked : [picked];
+    const files = (Array.isArray(picked) ? picked : [picked]).map((local) => ({
+      local,
+      remote: joinPath(path, baseName(local)),
+    }));
 
-    for (const local of files) {
-      const remote = joinPath(path, baseName(local));
-      setTransfer(`naik · ${baseName(local)}`);
-      setTransferred(0);
-      try {
-        const written = await sftp.upload(sessionId, local, remote, setTransferred);
-        toast("ok", `${baseName(local)} diunggah (${formatBytes(written)}).`);
-      } catch (failure) {
-        toast("err", `unggah ${baseName(local)}: ${message(failure)}`);
+    // The save dialog makes a download overwrite obvious. An upload has no such
+    // moment, so one check per file is what stands between a stray drag and a
+    // replaced config.
+    const conflicts: Upload[] = [];
+    try {
+      for (const file of files) {
+        if (await sftp.stat(sessionId, file.remote)) conflicts.push(file);
       }
+    } catch (failure) {
+      toast("err", message(failure));
+      return;
     }
-    setTransfer(null);
-    await load(path);
+
+    if (conflicts.length > 0) {
+      setPending(files);
+      setDialogError("");
+      setDialog({ kind: "overwrite", files: conflicts });
+      return;
+    }
+    await uploadAll(files);
   };
 
   const download = async (entry: FileEntryDto) => {
@@ -136,6 +166,12 @@ export function FilePanel({ sessionId, onClose }: { sessionId: string; onClose: 
 
   const submitDialog = () => {
     if (!dialog) return;
+    if (dialog.kind === "overwrite") {
+      const files = pending;
+      setDialog(null);
+      void uploadAll(files);
+      return;
+    }
     if (dialog.kind === "delete") {
       void run("Hapus", async () => {
         await sftp.remove(sessionId, dialog.entry.path, dialog.entry.kind === "directory");
@@ -292,15 +328,19 @@ export function FilePanel({ sessionId, onClose }: { sessionId: string; onClose: 
               ? "Folder baru"
               : dialog.kind === "rename"
                 ? "Ganti nama"
-                : "Hapus"
+                : dialog.kind === "overwrite"
+                  ? "Timpa berkas"
+                  : "Hapus"
           }
           description={
             dialog.kind === "delete"
               ? `${dialog.entry.name} akan dihapus dari server. Tindakan ini tidak bisa dibatalkan.`
-              : `Di ${path}`
+              : dialog.kind === "overwrite"
+                ? "Nama ini sudah ada di folder tujuan. Isinya akan diganti."
+                : `Di ${path}`
           }
           width={440}
-          accent={dialog.kind === "delete" ? "var(--flare)" : undefined}
+          accent={dialog.kind === "delete" || dialog.kind === "overwrite" ? "var(--flare)" : undefined}
           onClose={() => setDialog(null)}
           footer={
             <>
@@ -308,16 +348,31 @@ export function FilePanel({ sessionId, onClose }: { sessionId: string; onClose: 
                 Batal
               </button>
               <button
-                className={`btn ${dialog.kind === "delete" ? "danger" : "pri"}`}
+                className={`btn ${dialog.kind === "delete" || dialog.kind === "overwrite" ? "danger" : "pri"}`}
                 type="button"
                 onClick={submitDialog}
               >
-                {dialog.kind === "delete" ? "Hapus" : "Simpan"}
+                {dialog.kind === "delete"
+                  ? "Hapus"
+                  : dialog.kind === "overwrite"
+                    ? "Timpa"
+                    : "Simpan"}
               </button>
             </>
           }
         >
-          {dialog.kind === "delete" ? null : (
+          {dialog.kind === "overwrite" ? (
+            <ul className="flist" style={{ maxHeight: 180, overflow: "auto" }}>
+              {dialog.files.map((file) => (
+                <li key={file.remote} className="frow">
+                  <span className="fname">
+                    <FileIcon size={15} aria-hidden="true" />
+                    <span className="fn">{baseName(file.remote)}</span>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          ) : dialog.kind === "delete" ? null : (
             <div className="field">
               <label className="lbl" htmlFor="file-name">
                 Nama

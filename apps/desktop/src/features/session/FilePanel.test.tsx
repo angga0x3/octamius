@@ -11,6 +11,7 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({
 }));
 
 const list = vi.fn();
+const stat = vi.fn();
 const mkdir = vi.fn();
 const rename = vi.fn();
 const remove = vi.fn();
@@ -22,6 +23,7 @@ vi.mock("../../lib/sftp", async () => {
     ...actual,
     sftp: {
       list: (...args: unknown[]) => list(...args),
+      stat: (...args: unknown[]) => stat(...args),
       mkdir: (...args: unknown[]) => mkdir(...args),
       rename: (...args: unknown[]) => rename(...args),
       remove: (...args: unknown[]) => remove(...args),
@@ -57,11 +59,14 @@ describe("FilePanel", () => {
     openDialog.mockReset();
     saveDialog.mockReset();
     list.mockReset();
+    stat.mockReset();
     mkdir.mockReset();
     rename.mockReset();
     remove.mockReset();
     download.mockReset();
     upload.mockReset();
+    stat.mockReset();
+    stat.mockResolvedValue(null);
   });
 
   it("lists directories and files from the session", async () => {
@@ -134,6 +139,59 @@ describe("FilePanel", () => {
         expect.any(Function),
       ),
     );
+  });
+
+  it("uploads a new name without asking", async () => {
+    list.mockResolvedValue([]);
+    openDialog.mockResolvedValue("/home/u/fresh.txt");
+    upload.mockResolvedValue(12);
+    render(<FilePanel sessionId="sess-1" onClose={() => {}} />);
+
+    await screen.findByText("Folder ini kosong.");
+    fireEvent.click(screen.getByRole("button", { name: "Unggah" }));
+
+    await waitFor(() =>
+      expect(upload).toHaveBeenCalledWith(
+        "sess-1",
+        "/home/u/fresh.txt",
+        "/fresh.txt",
+        expect.any(Function),
+      ),
+    );
+    expect(screen.queryByText("Timpa berkas")).toBeNull();
+  });
+
+  it("asks before replacing a file that already exists", async () => {
+    list.mockResolvedValue([]);
+    openDialog.mockResolvedValue("/home/u/notes.txt");
+    stat.mockResolvedValue({ ...entries[1], path: "/notes.txt" });
+    upload.mockResolvedValue(14);
+    render(<FilePanel sessionId="sess-1" onClose={() => {}} />);
+
+    await screen.findByText("Folder ini kosong.");
+    fireEvent.click(screen.getByRole("button", { name: "Unggah" }));
+
+    await screen.findByText("Timpa berkas");
+    expect(stat).toHaveBeenCalledWith("sess-1", "/notes.txt");
+    expect(upload).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Timpa" }));
+    await waitFor(() => expect(upload).toHaveBeenCalledTimes(1));
+  });
+
+  it("cancelling the overwrite leaves the server alone", async () => {
+    list.mockResolvedValue([]);
+    openDialog.mockResolvedValue("/home/u/notes.txt");
+    stat.mockResolvedValue({ ...entries[1], path: "/notes.txt" });
+    render(<FilePanel sessionId="sess-1" onClose={() => {}} />);
+
+    await screen.findByText("Folder ini kosong.");
+    fireEvent.click(screen.getByRole("button", { name: "Unggah" }));
+    await screen.findByText("Timpa berkas");
+    fireEvent.click(screen.getByRole("button", { name: "Batal" }));
+
+    await waitFor(() => expect(screen.queryByText("Timpa berkas")).toBeNull());
+    expect(upload).not.toHaveBeenCalled();
   });
 
   it("deletes only after the confirmation dialog", async () => {

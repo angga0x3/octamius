@@ -41,6 +41,11 @@ export const sftp = {
   list: (sessionId: string, path: string) =>
     call<FileEntryDto[]>("sftp_list", { sessionId, path }),
 
+  /** `null` means the path does not exist, which is how the upload flow knows
+   * whether it is about to overwrite something. */
+  stat: (sessionId: string, path: string) =>
+    call<FileEntryDto | null>("sftp_stat", { sessionId, path }),
+
   mkdir: (sessionId: string, path: string) =>
     call<null>("sftp_mkdir", { sessionId, path }),
 

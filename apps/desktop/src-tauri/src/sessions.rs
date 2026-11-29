@@ -18,6 +18,7 @@ use std::time::Duration;
 use lintas_pty::{LocalSession, PtySize};
 use lintas_ssh::{Connection, Opener, Session as SshSession, TerminalSize, split_connection};
 
+use crate::sftp_hub::SftpHub;
 use crate::tunnels::Tunnels;
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{AppHandle, Emitter};
@@ -150,6 +151,7 @@ pub fn spawn_ssh(
     app: AppHandle,
     sessions: Arc<Sessions>,
     tunnels: Arc<Tunnels>,
+    sftp: Arc<SftpHub>,
     session: SshSession,
     connection: Connection,
     channel: Channel<InvokeResponseBody>,
@@ -195,8 +197,10 @@ pub fn spawn_ssh(
             }
         }
         writer.close().await;
-        // The opener is gone, so every listener for this session is now deaf.
+        // The opener is gone, so every listener and cached SFTP client for this
+        // session is now dead weight.
         tunnels.stop_session(&task_id);
+        sftp.forget(&task_id).await;
         sessions.remove(&task_id);
         let _ = app.emit("session:closed", task_id);
     });

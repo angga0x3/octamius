@@ -24,6 +24,7 @@ use zeroize::Zeroizing;
 
 use crate::keychain;
 use crate::sessions::{Sessions, spawn_pty, spawn_ssh};
+use crate::sftp_hub::SftpHub;
 use crate::state::AppState;
 use crate::tunnels::{TunnelDto, Tunnels};
 
@@ -741,6 +742,7 @@ pub async fn session_open_ssh(
     state: State<'_, AppState>,
     sessions: State<'_, Arc<Sessions>>,
     tunnels: State<'_, Arc<Tunnels>>,
+    sftp: State<'_, Arc<SftpHub>>,
     host_id: String,
     cols: u16,
     rows: u16,
@@ -767,6 +769,7 @@ pub async fn session_open_ssh(
         app,
         Arc::clone(sessions.inner()),
         Arc::clone(tunnels.inner()),
+        Arc::clone(sftp.inner()),
         session,
         connection,
         on_data,
@@ -1039,76 +1042,103 @@ impl From<&FileEntry> for FileEntryDto {
     }
 }
 
-/// Opens one SFTP subsystem channel on a live session. One channel per call
-/// keeps the command stateless; a directory listing costs a channel plus a
-/// handful of packets, which is cheaper than the bookkeeping to share one.
-async fn open_sftp(sessions: &Sessions, session_id: &str) -> CmdResult<RemoteFs> {
+/// Runs one SFTP operation on the session's cached client. A dead channel
+/// evicts the client so the next call reopens; a missing file does not.
+async fn with_sftp<T, F>(
+    hub: &SftpHub,
+    sessions: &Sessions,
+    session_id: &str,
+    op: F,
+) -> CmdResult<T>
+where
+    F: AsyncFnOnce(&RemoteFs) -> Result<T, SftpError>,
+{
     let opener = sessions
         .opener(session_id)
         .ok_or_else(|| CommandError::new("session", "sesi tidak dikenal atau sudah berakhir"))?;
-    let stream = opener
-        .open_subsystem("sftp")
-        .await
-        .map_err(|error| CommandError::new("sftp", format!("sftp tidak tersedia: {error}")))?;
-    Ok(RemoteFs::open(stream).await?)
-}
-
-async fn sftp_entries(fs: &RemoteFs, path: &str) -> CmdResult<Vec<FileEntryDto>> {
-    let entries = fs.list(path).await?;
-    Ok(entries.iter().map(FileEntryDto::from).collect())
+    let client = hub.get(session_id, opener).await?;
+    let guard = client.lock().await;
+    let result = op(&guard).await;
+    drop(guard);
+    if let Err(error) = &result {
+        hub.evict(session_id, error).await;
+    }
+    Ok(result?)
 }
 
 #[tauri::command]
 pub async fn sftp_list(
     sessions: State<'_, Arc<Sessions>>,
+    hub: State<'_, Arc<SftpHub>>,
     session_id: String,
     path: String,
 ) -> CmdResult<Vec<FileEntryDto>> {
-    let fs = open_sftp(&sessions, &session_id).await?;
-    let entries = sftp_entries(&fs, &path).await;
-    fs.close().await;
-    entries
+    let entries = with_sftp(&hub, &sessions, &session_id, async |fs| {
+        fs.list(&path).await
+    })
+    .await?;
+    Ok(entries.iter().map(FileEntryDto::from).collect())
+}
+
+/// `None` means the path does not exist, which the upload flow needs before it
+/// overwrites anything.
+#[tauri::command]
+pub async fn sftp_stat(
+    sessions: State<'_, Arc<Sessions>>,
+    hub: State<'_, Arc<SftpHub>>,
+    session_id: String,
+    path: String,
+) -> CmdResult<Option<FileEntryDto>> {
+    let outcome = with_sftp(&hub, &sessions, &session_id, async |fs| {
+        fs.stat(&path).await
+    })
+    .await;
+    match outcome {
+        Ok(entry) => Ok(Some(FileEntryDto::from(&entry))),
+        Err(error) if error.code == "not_found" => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 #[tauri::command]
 pub async fn sftp_mkdir(
     sessions: State<'_, Arc<Sessions>>,
+    hub: State<'_, Arc<SftpHub>>,
     session_id: String,
     path: String,
 ) -> CmdResult<()> {
-    let fs = open_sftp(&sessions, &session_id).await?;
-    let result = fs.mkdir(&path).await.map_err(CommandError::from);
-    fs.close().await;
-    result
+    with_sftp(&hub, &sessions, &session_id, async |fs| {
+        fs.mkdir(&path).await
+    })
+    .await
 }
 
 #[tauri::command]
 pub async fn sftp_rename(
     sessions: State<'_, Arc<Sessions>>,
+    hub: State<'_, Arc<SftpHub>>,
     session_id: String,
     from: String,
     to: String,
 ) -> CmdResult<()> {
-    let fs = open_sftp(&sessions, &session_id).await?;
-    let result = fs.rename(&from, &to).await.map_err(CommandError::from);
-    fs.close().await;
-    result
+    with_sftp(&hub, &sessions, &session_id, async |fs| {
+        fs.rename(&from, &to).await
+    })
+    .await
 }
 
 #[tauri::command]
 pub async fn sftp_remove(
     sessions: State<'_, Arc<Sessions>>,
+    hub: State<'_, Arc<SftpHub>>,
     session_id: String,
     path: String,
     directory: bool,
 ) -> CmdResult<()> {
-    let fs = open_sftp(&sessions, &session_id).await?;
-    let result = fs
-        .remove(&path, directory)
-        .await
-        .map_err(CommandError::from);
-    fs.close().await;
-    result
+    with_sftp(&hub, &sessions, &session_id, async |fs| {
+        fs.remove(&path, directory).await
+    })
+    .await
 }
 
 /// Progress arrives as byte counts on a channel, not as events, so a slow
@@ -1117,39 +1147,39 @@ pub async fn sftp_remove(
 #[tauri::command]
 pub async fn sftp_download(
     sessions: State<'_, Arc<Sessions>>,
+    hub: State<'_, Arc<SftpHub>>,
     session_id: String,
     remote_path: String,
     local_path: String,
     on_progress: Channel<u64>,
 ) -> CmdResult<u64> {
     let local = local_destination(&local_path)?;
-    let fs = open_sftp(&sessions, &session_id).await?;
-    let result = fs
-        .download(&remote_path, &local, &mut |bytes| {
+    with_sftp(&hub, &sessions, &session_id, async |fs| {
+        fs.download(&remote_path, &local, &mut |bytes| {
             let _ = on_progress.send(bytes);
         })
-        .await;
-    fs.close().await;
-    Ok(result?)
+        .await
+    })
+    .await
 }
 
 #[tauri::command]
 pub async fn sftp_upload(
     sessions: State<'_, Arc<Sessions>>,
+    hub: State<'_, Arc<SftpHub>>,
     session_id: String,
     local_path: String,
     remote_path: String,
     on_progress: Channel<u64>,
 ) -> CmdResult<u64> {
     let local = local_destination(&local_path)?;
-    let fs = open_sftp(&sessions, &session_id).await?;
-    let result = fs
-        .upload(&local, &remote_path, &mut |bytes| {
+    with_sftp(&hub, &sessions, &session_id, async |fs| {
+        fs.upload(&local, &remote_path, &mut |bytes| {
             let _ = on_progress.send(bytes);
         })
-        .await;
-    fs.close().await;
-    Ok(result?)
+        .await
+    })
+    .await
 }
 
 /// Local paths come from the native file dialog. They are still checked: an
@@ -1193,9 +1223,11 @@ pub async fn session_resize(
 pub async fn session_close(
     sessions: State<'_, Arc<Sessions>>,
     tunnels: State<'_, Arc<Tunnels>>,
+    sftp: State<'_, Arc<SftpHub>>,
     id: String,
 ) -> CmdResult<()> {
     tunnels.stop_session(&id);
+    sftp.forget(&id).await;
     sessions.close(&id);
     Ok(())
 }
@@ -1587,7 +1619,7 @@ mod tests {
             .await
             .expect("write");
 
-        let entries = sftp_entries(&fs, &remote_dir).await.unwrap();
+        let entries = fs.list(&remote_dir).await.unwrap();
         let names: Vec<&str> = entries.iter().map(|entry| entry.name.as_str()).collect();
         assert_eq!(names, vec!["hello.txt"]);
         assert_eq!(entries[0].size, payload.len() as u64);
@@ -1646,6 +1678,75 @@ mod tests {
 
         fs.close().await;
         let _ = std::fs::remove_dir_all(&local_dir);
+        driver.abort();
+    }
+
+    /// The cache exists to skip the handshake on every click, so the test asserts
+    /// identity of the client, not just that a listing works.
+    #[tokio::test]
+    async fn the_sftp_client_is_reused_until_the_session_goes_away() {
+        let Ok(path) = std::env::var("LINTAS_TEST_SSH_KEY") else {
+            eprintln!("skipping: LINTAS_TEST_SSH_KEY is not set");
+            return;
+        };
+        let Some(port) = env_u16("LINTAS_TEST_SSH_PORT") else {
+            eprintln!("skipping: LINTAS_TEST_SSH_PORT is not set");
+            return;
+        };
+        let user = std::env::var("LINTAS_TEST_SSH_USER").unwrap_or_else(|_| "lintastest".into());
+
+        let state = unlocked(Database::in_memory().await.unwrap());
+        let body = std::fs::read_to_string(&path).unwrap();
+        let key = persist_key(&state, "fixture", keychain::parse(&body, None).unwrap())
+            .await
+            .unwrap();
+        let mut host = Host::new("hub-fixture", "127.0.0.1");
+        host.port = port;
+        host.username = Some(user);
+        host.auth_method = AuthMethod::Key;
+        host.key_id = Some(KeyId::parse(&key.id).unwrap());
+        HostRepo::new(state.db.pool()).upsert(&host).await.unwrap();
+
+        let error =
+            expect_error(connect_ssh(&state, host.id, 100, 30, None, &HashMap::new()).await).await;
+        let presented = error.presented.unwrap();
+        KnownHostRepo::new(state.db.pool())
+            .accept(
+                "127.0.0.1",
+                port,
+                &presented.key_type,
+                &presented.public_key,
+                &presented.sha256,
+            )
+            .await
+            .unwrap();
+
+        let (session, connection) = connect_ssh(&state, host.id, 100, 30, None, &HashMap::new())
+            .await
+            .expect("connect");
+        session.close().await;
+        let (opener, driver) = lintas_ssh::split_connection(connection);
+        let driver = tokio::spawn(driver);
+
+        let hub = SftpHub::new();
+        let first = hub.get("sess-test", opener.clone()).await.unwrap();
+        let second = hub.get("sess-test", opener.clone()).await.unwrap();
+        assert!(
+            std::sync::Arc::ptr_eq(&first, &second),
+            "the second call must reuse the client"
+        );
+        first.lock().await.list("/").await.expect("listing works");
+
+        hub.forget("sess-test").await;
+        let third = hub.get("sess-test", opener).await.unwrap();
+        assert!(
+            !std::sync::Arc::ptr_eq(&first, &third),
+            "after eviction a new client must be opened"
+        );
+
+        drop(first);
+        drop(second);
+        drop(third);
         driver.abort();
     }
 

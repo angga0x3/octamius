@@ -122,6 +122,10 @@ pub enum SftpError {
     Io(#[from] std::io::Error),
     #[error("sesi SSH sudah berakhir")]
     SessionClosed,
+    /// The subsystem channel is gone. Distinct from a server-side refusal: the
+    /// cached client must be thrown away, not the file.
+    #[error("kanal SFTP terputus")]
+    SessionLost,
 }
 
 /// Rejects remote paths that try to walk above the configured root. The server
@@ -409,13 +413,20 @@ fn mode_of(metadata: &russh_sftp::client::fs::Metadata) -> Option<u32> {
 }
 
 fn map_error(error: russh_sftp::client::error::Error) -> SftpError {
+    use russh_sftp::client::error::Error as ClientError;
     match &error {
-        russh_sftp::client::error::Error::Status(status) => match status.status_code {
+        ClientError::Status(status) => match status.status_code {
             StatusCode::NoSuchFile => SftpError::NotFound(status.error_message.clone()),
             StatusCode::PermissionDenied => SftpError::Denied(status.error_message.clone()),
             _ => SftpError::Backend(error.to_string()),
         },
-        _ => SftpError::Backend(error.to_string()),
+        // These mean the channel died: a dropped reply receiver, an out-of-order
+        // packet, or a socket error. The caller should reopen, not retry.
+        ClientError::IO(_) | ClientError::UnexpectedBehavior(_) | ClientError::UnexpectedPacket => {
+            SftpError::SessionLost
+        }
+        ClientError::Timeout => SftpError::Backend("server tidak menjawab".into()),
+        ClientError::Limited(message) => SftpError::Backend(message.clone()),
     }
 }
 

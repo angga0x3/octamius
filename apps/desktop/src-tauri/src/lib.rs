@@ -1,6 +1,7 @@
 mod commands;
 mod keychain;
 mod sessions;
+mod sftp_hub;
 mod state;
 mod tunnels;
 
@@ -20,6 +21,7 @@ pub fn run() {
             app.manage(state::AppState::new(db, data_dir));
             app.manage(std::sync::Arc::new(sessions::Sessions::new()));
             app.manage(std::sync::Arc::new(tunnels::Tunnels::new()));
+            app.manage(std::sync::Arc::new(sftp_hub::SftpHub::new()));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -45,6 +47,7 @@ pub fn run() {
             commands::session_ack,
             commands::hostkey_trust,
             commands::sftp_list,
+            commands::sftp_stat,
             commands::sftp_mkdir,
             commands::sftp_rename,
             commands::sftp_remove,
