@@ -12,14 +12,9 @@ permissions:
 
 jobs:
   build:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: x86_64-pc-windows-msvc
-            arch: x64
-          - target: aarch64-pc-windows-msvc
-            arch: arm64
+    # x64 only for now. The ARM64 target needs the ARM64 MSVC build tools, which
+    # are not guaranteed to be on the runner image, and a release that silently
+    # produces one architecture is worse than one that states its scope.
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -29,11 +24,9 @@ jobs:
           node-version: 22
           cache: pnpm
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.target }}
+          key: x86_64-pc-windows-msvc
           workspaces: "apps/desktop/src-tauri -> target"
 
       - run: pnpm install --frozen-lockfile
@@ -43,37 +36,74 @@ jobs:
       # the project is public. Unsigned installers work, they just show the
       # SmartScreen warning. The step to add is a post-build signtool invocation
       # with the certificate thumbprint.
-      - name: Build and bundle
+      - name: Build and attach to the draft release
         if: github.event_name == 'push'
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           projectPath: apps/desktop
-          args: --target ${{ matrix.target }}
+          args: --target x86_64-pc-windows-msvc
           tagName: ${{ github.ref_name }}
           releaseName: "Lintas ${{ github.ref_name }}"
           releaseDraft: true
           prerelease: false
+          releaseBody: |
+            Lintas ${{ github.ref_name }}, 64-bit Windows.
+
+            What works in this build: local vault (Argon2id + XChaCha20-Poly1305),
+            host board and lines, SSH terminal with password, key and agent
+            authentication, jump chains, SFTP upload and download, local port
+            forwarding and SOCKS5.
+
+            Requirements: Windows 10 1809 or newer, x64, and the WebView2 runtime
+            that ships with Windows 11 and current Windows 10.
+
+            Two packages. `-setup.exe` installs for the current user, no
+            administrator needed. The `.msi` installs for all users and asks for
+            elevation, which is the one deployment tools want.
+
+            The installers are not code signed, so SmartScreen will warn until a
+            certificate is wired. Remote forwarding, sync and in-place file editing
+            are not in this build.
 
       - name: Build only (manual run)
         if: github.event_name == 'workflow_dispatch'
         working-directory: apps/desktop
-        run: pnpm exec tauri build --target ${{ matrix.target }} --bundles nsis
+        run: pnpm exec tauri build --target x86_64-pc-windows-msvc
+
+      # A release without hashes is a release nobody can verify after download.
+      - name: Checksums
+        if: github.event_name == 'push'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $bundle = "apps/desktop/src-tauri/target/x86_64-pc-windows-msvc/release/bundle"
+          $files = Get-ChildItem -Path $bundle -Recurse -Include *.exe, *.msi
+          if (-not $files) { throw "no bundles to hash" }
+          $lines = foreach ($file in $files) {
+            "{0}  {1}" -f (Get-FileHash $file.FullName -Algorithm SHA256).Hash.ToLower(), $file.Name
+          }
+          $lines | Set-Content -Encoding ascii SHA256SUMS.txt
+          Get-Content SHA256SUMS.txt
+          gh release upload $env:GITHUB_REF_NAME SHA256SUMS.txt --clobber
 
       - name: Software bill of materials
+        continue-on-error: true
         run: |
           cargo install cargo-cyclonedx --locked
           cargo cyclonedx --format json --output-cdx --manifest-path apps/desktop/src-tauri/Cargo.toml
 
       - uses: actions/upload-artifact@v4
         with:
-          name: lintas-${{ matrix.arch }}
+          name: lintas-x64
           path: |
-            apps/desktop/src-tauri/target/${{ matrix.target }}/release/bundle/nsis/*.exe
-            apps/desktop/src-tauri/target/${{ matrix.target }}/release/bundle/msi/*.msi
+            apps/desktop/src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
+            apps/desktop/src-tauri/target/x86_64-pc-windows-msvc/release/bundle/msi/*.msi
             apps/desktop/src-tauri/**/*.cdx.json
+            SHA256SUMS.txt
           if-no-files-found: error
 
   # winget submission is a separate concern and needs a stable installer URL plus
-  # the manifest schema, so it stays manual until the first public release.
+  # the manifest schema, so it stays manual until there is a published release.

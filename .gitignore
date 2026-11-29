@@ -17,3 +17,5 @@ coverage/
 *.profraw
 # Smoke screenshots are regenerated locally; CI publishes them as artifacts.
 /shots/
+
+# Release notes are generated from the tag and the workflow.
