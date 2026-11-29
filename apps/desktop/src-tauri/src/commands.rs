@@ -1612,7 +1612,10 @@ mod tests {
             local_destination("relative/file.txt").unwrap_err().code,
             "bad_input"
         );
-        assert!(local_destination("/tmp/file.txt").is_ok());
+        // `/tmp/x` is absolute on Unix and not on Windows, so the probe has to be
+        // the platform's own temp directory.
+        let probe = std::env::temp_dir().join("lintas-file.txt");
+        assert!(local_destination(&probe.to_string_lossy()).is_ok());
         let _ = &state;
     }
 
