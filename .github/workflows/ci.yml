@@ -149,8 +149,10 @@ jobs:
       - name: Smoke launch the built app
         shell: pwsh
         run: |
-          $exe = Get-ChildItem -Path apps/desktop/src-tauri/target/release -Filter "Lintas.exe" -Recurse | Select-Object -First 1
-          if (-not $exe) { throw "Lintas.exe was not produced" }
+          # The binary keeps the crate name; the installer uses the product name.
+          $exe = Get-ChildItem -Path apps/desktop/src-tauri/target/release -Filter "lintas-desktop.exe" |
+            Select-Object -First 1
+          if (-not $exe) { throw "lintas-desktop.exe was not produced" }
           Write-Host "launching $($exe.FullName) ($([math]::Round($exe.Length/1MB,1)) MB)"
           $proc = Start-Process -FilePath $exe.FullName -PassThru
           Start-Sleep -Seconds 8
