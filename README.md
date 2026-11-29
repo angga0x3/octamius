@@ -48,7 +48,7 @@ cargo test -p lintas-ssh --release --test loopback -- --nocapture
 
 ## Build
 
-Requires Rust 1.88 or newer for the core crates, Node 22 and pnpm 11 for the UI.
+Requires Rust 1.88 or newer for the core crates and 1.90 for the desktop shell (Tauri 2.12), Node 22 and pnpm 11 for the UI.
 
 ```sh
 cargo test --workspace

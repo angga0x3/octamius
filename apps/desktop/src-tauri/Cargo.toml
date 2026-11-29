@@ -2,7 +2,7 @@
 name = "lintas-desktop"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.90"
 description = "Lintas desktop shell"
 license = "GPL-3.0-or-later"
 
