@@ -66,8 +66,9 @@ export const api = {
   tunnelStart: (input: TunnelInput) =>
     call<TunnelDto>("tunnel_start", {
       sessionId: input.sessionId,
-      targetHost: input.targetHost,
-      targetPort: input.targetPort,
+      kind: input.kind,
+      targetHost: input.targetHost ?? null,
+      targetPort: input.targetPort ?? null,
       bindHost: input.bindHost ?? null,
       bindPort: input.bindPort ?? null,
     }),

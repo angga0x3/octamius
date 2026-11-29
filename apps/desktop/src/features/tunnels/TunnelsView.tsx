@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { ArrowsLeftRight, Plugs, PlugsConnected, Trash } from "@phosphor-icons/react";
 
 import { IpcError } from "../../lib/ipc";
+import type { TunnelKind } from "../../lib/types";
 import { useStore } from "../../store";
 
 function message(error: unknown): string {
@@ -29,6 +30,7 @@ export function TunnelsView() {
   const toast = useStore((state) => state.toast);
 
   const sessions = tabs.filter((tab) => tab.kind === "session" && tab.sessionKind === "ssh");
+  const [kind, setKind] = useState<TunnelKind>("local");
   const [sessionId, setSessionId] = useState("");
   const [targetHost, setTargetHost] = useState("");
   const [targetPort, setTargetPort] = useState("");
@@ -55,14 +57,16 @@ export function TunnelsView() {
       setError("Pilih sesi SSH yang aktif lebih dulu.");
       return;
     }
-    if (targetHost.trim().length === 0) {
-      setError("Host tujuan wajib diisi.");
-      return;
-    }
     const port = Number(targetPort);
-    if (!Number.isInteger(port) || port < 1 || port > 65535) {
-      setError("Port tujuan harus 1 sampai 65535.");
-      return;
+    if (kind === "local") {
+      if (targetHost.trim().length === 0) {
+        setError("Host tujuan wajib diisi.");
+        return;
+      }
+      if (!Number.isInteger(port) || port < 1 || port > 65535) {
+        setError("Port tujuan harus 1 sampai 65535.");
+        return;
+      }
     }
     if (bindPort.trim().length > 0) {
       const local = Number(bindPort);
@@ -77,8 +81,9 @@ export function TunnelsView() {
     try {
       await startTunnel({
         sessionId,
-        targetHost: targetHost.trim(),
-        targetPort: port,
+        kind,
+        targetHost: kind === "local" ? targetHost.trim() : null,
+        targetPort: kind === "local" ? port : null,
         bindHost: "127.0.0.1",
         bindPort: bindPort.trim().length > 0 ? Number(bindPort) : null,
       });
@@ -133,6 +138,27 @@ export function TunnelsView() {
         ) : (
           <form className="tform" onSubmit={(event) => void submit(event)}>
             <div className="field">
+              <span className="lbl">Jenis</span>
+              <div className="seg full" role="group" aria-label="Jenis tunnel">
+                <button
+                  type="button"
+                  aria-pressed={kind === "local"}
+                  className={kind === "local" ? "on" : ""}
+                  onClick={() => setKind("local")}
+                >
+                  Port lokal
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={kind === "dynamic"}
+                  className={kind === "dynamic" ? "on" : ""}
+                  onClick={() => setKind("dynamic")}
+                >
+                  SOCKS5
+                </button>
+              </div>
+            </div>
+            <div className="field">
               <label className="lbl" htmlFor="t-session">
                 Sesi
               </label>
@@ -149,33 +175,37 @@ export function TunnelsView() {
                 ))}
               </select>
             </div>
-            <div className="field">
-              <label className="lbl" htmlFor="t-host">
-                Host tujuan
-              </label>
-              <input
-                id="t-host"
-                className="inp mono"
-                value={targetHost}
-                onChange={(event) => setTargetHost(event.target.value)}
-                placeholder="127.0.0.1"
-                spellCheck={false}
-                autoComplete="off"
-              />
-            </div>
-            <div className="field">
-              <label className="lbl" htmlFor="t-port">
-                Port tujuan
-              </label>
-              <input
-                id="t-port"
-                className="inp mono"
-                value={targetPort}
-                onChange={(event) => setTargetPort(event.target.value)}
-                placeholder="5432"
-                inputMode="numeric"
-              />
-            </div>
+            {kind === "local" ? (
+              <>
+                <div className="field">
+                  <label className="lbl" htmlFor="t-host">
+                    Host tujuan
+                  </label>
+                  <input
+                    id="t-host"
+                    className="inp mono"
+                    value={targetHost}
+                    onChange={(event) => setTargetHost(event.target.value)}
+                    placeholder="127.0.0.1"
+                    spellCheck={false}
+                    autoComplete="off"
+                  />
+                </div>
+                <div className="field">
+                  <label className="lbl" htmlFor="t-port">
+                    Port tujuan
+                  </label>
+                  <input
+                    id="t-port"
+                    className="inp mono"
+                    value={targetPort}
+                    onChange={(event) => setTargetPort(event.target.value)}
+                    placeholder="5432"
+                    inputMode="numeric"
+                  />
+                </div>
+              </>
+            ) : null}
             <div className="field">
               <label className="lbl" htmlFor="t-bind">
                 Port lokal
@@ -215,7 +245,9 @@ export function TunnelsView() {
                     <span className="tbind mono">{tunnel.bindAddress}</span>
                     <ArrowsLeftRight size={13} aria-hidden="true" className="tarrow" />
                     <span className="ttarget mono">
-                      {tunnel.targetHost}:{tunnel.targetPort}
+                      {tunnel.kind === "dynamic"
+                        ? "SOCKS5"
+                        : `${tunnel.targetHost}:${tunnel.targetPort}`}
                     </span>
                   </div>
                   <div className="tsub">

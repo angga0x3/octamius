@@ -1660,16 +1660,22 @@
 }
 
 /* ---------- tunnels ---------- */
+/* The form has four fields for SOCKS and six for a local forward; flex-wrap
+   handles both without a second layout rule per kind. */
 .tform {
-  display: grid;
-  grid-template-columns: 1.4fr 1.4fr 90px 100px auto;
-  align-items: end;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
   gap: 12px;
   padding: 16px 0 18px;
   border-bottom: 1px solid var(--line-2);
 }
+.tform .field {
+  flex: 1 1 170px;
+  min-width: 0;
+}
 .tform .terr {
-  grid-column: 1 / -1;
+  flex-basis: 100%;
   min-height: 16px;
   color: var(--flare);
   font-size: 12px;
@@ -1717,7 +1723,7 @@
   color: var(--bone-3);
 }
 @media (max-width: 900px) {
-  .tform {
-    grid-template-columns: 1fr 1fr;
+  .tform .field {
+    flex-basis: 140px;
   }
 }

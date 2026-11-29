@@ -18,6 +18,7 @@
 pub mod batch;
 mod engine;
 pub mod forward;
+pub mod socks;
 
 pub use batch::{BatchPolicy, Batcher};
 pub use engine::{
@@ -25,6 +26,7 @@ pub use engine::{
     TerminalSize, UnknownHostPolicy, split_connection,
 };
 pub use forward::{LocalForward, start_local_forward};
+pub use socks::{SocksForward, start_socks_forward};
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};

@@ -298,7 +298,11 @@ export const useStore = create<AppState>()((set, get) => ({
   startTunnel: async (input) => {
     const tunnel = await api.tunnelStart(input);
     set((state) => ({ tunnels: [...state.tunnels, tunnel] }));
-    get().toast("ok", `Tunnel ${tunnel.bindAddress} → ${tunnel.targetHost}:${tunnel.targetPort}.`);
+    const where =
+      tunnel.kind === "dynamic"
+        ? "SOCKS5"
+        : `${tunnel.targetHost}:${tunnel.targetPort}`;
+    get().toast("ok", `Tunnel ${tunnel.bindAddress} → ${where}.`);
     return tunnel;
   },
 

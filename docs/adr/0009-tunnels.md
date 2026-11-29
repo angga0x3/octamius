@@ -14,9 +14,11 @@ happens when one connection fails, and what happens when the session dies.
 
 ## Decision
 
-1. **Local forwards only.** The listener lives on this machine and each connection becomes a
-   `direct-tcpip` channel through an authenticated session. Remote forwarding (a listener on
-   the server) and dynamic forwarding (SOCKS) are later work; a partial list that lies about
+1. **Local forwards, and SOCKS5 as a second kind.** The listener lives on this machine and
+   each connection becomes a `direct-tcpip` channel through an authenticated session. A
+   local forward names one target; a dynamic forward reads the target from the SOCKS
+   handshake, so one listener serves any destination the server can reach. Remote
+   forwarding (a listener on the server) is still missing; a partial list that lies about
    what it does is worse than a short list.
 2. **Loopback only, enforced in the backend.** `Tunnels::check_bind` accepts `127.0.0.1` and
    `::1` and refuses everything else with `bind_public_unsupported`. Binding `0.0.0.0` turns
@@ -44,3 +46,24 @@ happens when one connection fails, and what happens when the session dies.
   they are used: open a tunnel, query the database, close the tab.
 - Because the listener is bound before the session is touched, a conflicting local port fails
   fast with the OS error instead of after a channel is opened.
+
+## Revision 2026-11-30: dynamic forwarding
+
+SOCKS5 (RFC 1928) is implemented in `lintas-ssh::socks`, with the same launch and stop shape
+as a local forward.
+
+- **CONNECT only.** BIND and UDP ASSOCIATE are answered with the protocol's own reply codes
+  (`0x07`, `0x08`, general failure) instead of being ignored, because a client that asked for
+  UDP and got silence retries forever.
+- **No authentication, no remote DNS leak.** Domain names are passed to the server as
+  `ATYP_DOMAINNAME`, so the name is resolved where the session terminates, not on this
+  machine. That is the entire point of proxying through a bastion.
+- **Same loopback rule.** `Tunnels::check_bind` is shared by both kinds, so a SOCKS listener
+  cannot quietly become a LAN proxy either.
+- **The handshake has a 10 second ceiling.** A client that connects and says nothing must not
+  hold a task until the process exits.
+- **Bound address is `0.0.0.0:0`.** CONNECT does not use it, and printing a plausible-looking
+  address would be a small lie.
+
+Tested by speaking the protocol by hand in `tests/loopback.rs` against a real sshd, and by
+unit tests for each rejection path.

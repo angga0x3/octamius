@@ -982,8 +982,9 @@ pub async fn tunnel_start(
     sessions: State<'_, Arc<Sessions>>,
     tunnels: State<'_, Arc<Tunnels>>,
     session_id: String,
-    target_host: String,
-    target_port: u16,
+    kind: Option<String>,
+    target_host: Option<String>,
+    target_port: Option<u16>,
     bind_host: Option<String>,
     bind_port: Option<u16>,
 ) -> CmdResult<TunnelDto> {
@@ -994,9 +995,10 @@ pub async fn tunnel_start(
         .start(
             &session_id,
             opener,
+            kind.as_deref().unwrap_or("local"),
             bind_host.as_deref().unwrap_or("127.0.0.1"),
             bind_port.unwrap_or(0),
-            &target_host,
+            target_host.as_deref(),
             target_port,
         )
         .await

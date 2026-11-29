@@ -441,3 +441,68 @@ async fn a_local_forward_carries_bytes_through_the_session() {
     forward.stop();
     driver.abort();
 }
+
+/// SOCKS5 CONNECT through the session, spoken by hand so the test asserts the
+/// wire format and not just "some bytes came back".
+#[tokio::test]
+async fn a_socks_connect_reaches_a_server_only_the_session_can_see() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let fixture = fixture_or_skip!();
+    let engine = engine(
+        Arc::new(MemoryVerifier::default()),
+        UnknownHostPolicy::TrustOnFirstUse,
+    );
+    let connection = engine.connect(single(&fixture)).await.expect("connect");
+    let (opener, driver) = lintas_ssh::split_connection(connection);
+    let driver = tokio::spawn(driver);
+
+    let echo = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let echo_addr = echo.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = echo.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let mut buffer = [0u8; 64];
+                if let Ok(read) = socket.read(&mut buffer).await {
+                    let _ = socket.write_all(&buffer[..read]).await;
+                }
+            });
+        }
+    });
+
+    let forward = lintas_ssh::start_socks_forward(opener, "127.0.0.1:0".parse().unwrap())
+        .await
+        .expect("socks listener");
+
+    let mut client = tokio::net::TcpStream::connect(forward.bind).await.unwrap();
+    // greeting: SOCKS5, one method, "no authentication"
+    client.write_all(&[0x05, 0x01, 0x00]).await.unwrap();
+    let mut method = [0u8; 2];
+    client.read_exact(&mut method).await.unwrap();
+    assert_eq!(method, [0x05, 0x00]);
+
+    // CONNECT 127.0.0.1:echo_port
+    let mut request = vec![0x05, 0x01, 0x00, 0x01, 127, 0, 0, 1];
+    request.extend_from_slice(&echo_addr.port().to_be_bytes());
+    client.write_all(&request).await.unwrap();
+
+    let mut reply = [0u8; 10];
+    client.read_exact(&mut reply).await.unwrap();
+    assert_eq!(reply[0], 0x05, "SOCKS version");
+    assert_eq!(reply[1], 0x00, "CONNECT must succeed: {reply:?}");
+
+    client.write_all(b"socks-ping").await.unwrap();
+    let mut buffer = [0u8; 32];
+    let read = tokio::time::timeout(Duration::from_secs(10), client.read(&mut buffer))
+        .await
+        .expect("the proxied connection must answer")
+        .unwrap();
+    assert_eq!(&buffer[..read], b"socks-ping");
+
+    assert_eq!(forward.accepted(), 1);
+    forward.stop();
+    driver.abort();
+}

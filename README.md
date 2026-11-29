@@ -3,10 +3,10 @@
 An SSH client and terminal manager for Windows. Open source, local first, no account
 required, no telemetry.
 
-Status: **M3, SFTP and local tunnels**. The vault, the SQLite schema, the importers, the SSH
-engine, the terminal, the keychain, jump chains, SFTP and local port forwarding are
-implemented and tested against a real OpenSSH server. Remote and dynamic forwarding are
-still contracts. A Windows installer is built by CI on every push to `main`.
+Status: **M3, SFTP and tunnels**. The vault, the SQLite schema, the importers, the SSH
+engine, the terminal, the keychain, jump chains, SFTP, local port forwarding and SOCKS5 are
+implemented and tested against a real OpenSSH server. Remote forwarding is still a contract.
+A Windows installer is built by CI on every push to `main`.
 
 ## Why this exists
 
@@ -31,9 +31,10 @@ server in phase 2 instead of a subscription.
 | `lintas-sftp` (list, mkdir, rename, remove, streaming upload and download) | Implemented, 4 tests plus a round trip against a real sshd |
 | `lintas-pty` | Implemented, shell detection and ConPTY on Windows |
 | Jump chains (every hop authenticated, per-hop host keys, password prompt per hop) | Implemented, 2 tests against two chained sshd instances |
-| Local port forwarding (loopback only, tied to the session, per-connection failure isolated) | Implemented, 3 tests, traffic round trip through a real sshd |
-| Desktop UI (lock, hosts, keychain, tunnels, plan, settings, SFTP panel) | Implemented, 41 browser checks and 7 component tests |
-| Agent auth, remote and dynamic forwarding | Not wired; contracts and engine only |
+| Local port forwarding (loopback only, tied to the session, per-connection failure isolated) | Implemented, traffic round trip through a real sshd |
+| SOCKS5 dynamic forwarding (CONNECT, IPv4/IPv6/domain, remote DNS) | Implemented, 7 protocol tests plus a handshake against a real sshd |
+| Desktop UI (lock, hosts, keychain, tunnels, plan, settings, SFTP panel) | Implemented, 41 browser checks and 12 component tests |
+| Agent auth and remote forwarding | Not wired; contracts and engine only |
 
 Test suite: 106 unit tests (`cargo test --workspace`) plus 6 integration tests against a
 real OpenSSH server:

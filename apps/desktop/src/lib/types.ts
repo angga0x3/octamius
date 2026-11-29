@@ -62,19 +62,24 @@ export interface KeyImportInput {
   passphrase?: string | null;
 }
 
+export type TunnelKind = "local" | "dynamic";
+
 export interface TunnelDto {
   id: string;
   sessionId: string;
+  kind: TunnelKind;
   bindAddress: string;
-  targetHost: string;
-  targetPort: number;
+  /** Absent for a SOCKS tunnel: the client names the target per connection. */
+  targetHost: string | null;
+  targetPort: number | null;
   accepted: number;
 }
 
 export interface TunnelInput {
   sessionId: string;
-  targetHost: string;
-  targetPort: number;
+  kind: TunnelKind;
+  targetHost?: string | null;
+  targetPort?: number | null;
   bindHost?: string | null;
   bindPort?: number | null;
 }

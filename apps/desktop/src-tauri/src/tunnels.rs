@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Mutex;
 
-use lintas_ssh::{LocalForward, Opener, start_local_forward};
+use lintas_ssh::{LocalForward, Opener, SocksForward, start_local_forward, start_socks_forward};
 use serde::Serialize;
 use uuid::Uuid;
 
@@ -20,16 +20,49 @@ use crate::commands::CommandError;
 pub struct TunnelDto {
     pub id: String,
     pub session_id: String,
+    /// `local` or `dynamic`. The UI labels and the form fields follow this.
+    pub kind: String,
     /// The address the listener actually bound, so a `0` port comes back filled.
     pub bind_address: String,
-    pub target_host: String,
-    pub target_port: u16,
+    /// Absent for a SOCKS tunnel, where the client names the target per connection.
+    pub target_host: Option<String>,
+    pub target_port: Option<u16>,
     pub accepted: u64,
+}
+
+enum Forward {
+    Local(LocalForward),
+    Dynamic(SocksForward),
+}
+
+impl Forward {
+    fn bind(&self) -> std::net::SocketAddr {
+        match self {
+            Self::Local(forward) => forward.bind,
+            Self::Dynamic(forward) => forward.bind,
+        }
+    }
+
+    fn accepted(&self) -> u64 {
+        match self {
+            Self::Local(forward) => forward.accepted(),
+            Self::Dynamic(forward) => forward.accepted(),
+        }
+    }
+
+    fn stop(self) {
+        match self {
+            Self::Local(forward) => forward.stop(),
+            Self::Dynamic(forward) => forward.stop(),
+        }
+    }
 }
 
 struct Entry {
     session_id: String,
-    forward: LocalForward,
+    kind: &'static str,
+    target: Option<(String, u16)>,
+    forward: Forward,
 }
 
 #[derive(Default)]
@@ -59,37 +92,62 @@ impl Tunnels {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn start(
         &self,
         session_id: &str,
         opener: Opener,
+        kind: &str,
         bind_host: &str,
         bind_port: u16,
-        target_host: &str,
-        target_port: u16,
+        target_host: Option<&str>,
+        target_port: Option<u16>,
     ) -> Result<TunnelDto, CommandError> {
         Self::check_bind(bind_host)?;
-        if target_host.trim().is_empty() {
-            return Err(CommandError::new("bad_input", "host tujuan wajib diisi"));
-        }
-        if target_port == 0 {
-            return Err(CommandError::new("bad_input", "port tujuan wajib diisi"));
-        }
         let bind: SocketAddr = format!("{bind_host}:{bind_port}")
             .parse()
             .map_err(|_| CommandError::new("bad_input", "alamat bind tidak valid"))?;
 
-        let forward = start_local_forward(opener, bind, target_host.trim(), target_port)
-            .await
-            .map_err(|error| CommandError::new("tunnel", error.to_string()))?;
+        let (label, target, forward) = match kind {
+            "local" => {
+                let host = target_host
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .ok_or_else(|| CommandError::new("bad_input", "host tujuan wajib diisi"))?;
+                let port = target_port
+                    .filter(|port| *port != 0)
+                    .ok_or_else(|| CommandError::new("bad_input", "port tujuan wajib diisi"))?;
+                let forward = start_local_forward(opener, bind, host, port)
+                    .await
+                    .map_err(|error| CommandError::new("tunnel", error.to_string()))?;
+                (
+                    "local",
+                    Some((host.to_string(), port)),
+                    Forward::Local(forward),
+                )
+            }
+            "dynamic" => {
+                let forward = start_socks_forward(opener, bind)
+                    .await
+                    .map_err(|error| CommandError::new("tunnel", error.to_string()))?;
+                ("dynamic", None, Forward::Dynamic(forward))
+            }
+            other => {
+                return Err(CommandError::new(
+                    "bad_input",
+                    format!("jenis tunnel tidak dikenal: {other}"),
+                ));
+            }
+        };
 
         let id = Uuid::now_v7().to_string();
         let dto = TunnelDto {
             id: id.clone(),
             session_id: session_id.to_string(),
-            bind_address: forward.bind.to_string(),
-            target_host: target_host.trim().to_string(),
-            target_port,
+            kind: label.to_string(),
+            bind_address: forward.bind().to_string(),
+            target_host: target.as_ref().map(|(host, _)| host.clone()),
+            target_port: target.as_ref().map(|(_, port)| *port),
             accepted: forward.accepted(),
         };
 
@@ -98,6 +156,8 @@ impl Tunnels {
                 id,
                 Entry {
                     session_id: session_id.to_string(),
+                    kind: label,
+                    target,
                     forward,
                 },
             );
@@ -114,9 +174,10 @@ impl Tunnels {
             .map(|(id, entry)| TunnelDto {
                 id: id.clone(),
                 session_id: entry.session_id.clone(),
-                bind_address: entry.forward.bind.to_string(),
-                target_host: entry.forward.target_host.clone(),
-                target_port: entry.forward.target_port,
+                kind: entry.kind.to_string(),
+                bind_address: entry.forward.bind().to_string(),
+                target_host: entry.target.as_ref().map(|(host, _)| host.clone()),
+                target_port: entry.target.as_ref().map(|(_, port)| *port),
                 accepted: entry.forward.accepted(),
             })
             .collect()
