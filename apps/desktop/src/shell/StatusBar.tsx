@@ -7,7 +7,7 @@ export function StatusBar() {
   const tabs = useStore((state) => state.tabs);
   const activeTabId = useStore((state) => state.activeTabId);
   const view = useStore((state) => state.view);
-  const toast = useStore((state) => state.toast);
+  const setView = useStore((state) => state.setView);
   const filesOpen = useStore((state) => state.filesOpen);
   const toggleFiles = useStore((state) => state.toggleFiles);
 
@@ -65,7 +65,7 @@ export function StatusBar() {
           berkas
         </button>
       ) : null}
-      <button onClick={() => toast("info", "Modul tunnel menyusul di M3.")}>tunnel · M3</button>
+      <button onClick={() => setView("tunnels")}>tunnel</button>
       <span>UTF-8</span>
       <span>0.1.0</span>
     </footer>

@@ -177,6 +177,17 @@ with sync_playwright() as p:
     page.keyboard.press("Escape")
     page.wait_for_timeout(200)
 
+    # tunnels
+    page.locator(".side .nav", has_text="Tunnel").first.click()
+    page.wait_for_selector(".view", timeout=3000)
+    step("tunnel view opens", page.locator("h1.vtitle", has_text="Tunnel").count() == 1)
+    step(
+        "tunnel needs a live session",
+        page.locator(".empty .serif", has_text="Belum ada sesi SSH.").count() == 1,
+    )
+    step("no tunnel form without a session", page.locator(".tform").count() == 0)
+    page.screenshot(path="shots/13-tunnels.png")
+
     # settings + theme
     page.get_by_role("button", name="Pengaturan").first.click()
     page.wait_for_selector(".settings")

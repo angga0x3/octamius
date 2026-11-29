@@ -1,9 +1,9 @@
 {
   "console": [
-    "warning: [.WebGL-0x2c024ab400]GL Driver Message (OpenGL, Performance, GL_CLOSE_PATH_NV, High): GPU stall due to ReadPixels",
-    "warning: [.WebGL-0x2c024ab400]GL Driver Message (OpenGL, Performance, GL_CLOSE_PATH_NV, High): GPU stall due to ReadPixels",
-    "warning: [.WebGL-0x2c024ab400]GL Driver Message (OpenGL, Performance, GL_CLOSE_PATH_NV, High): GPU stall due to ReadPixels",
-    "warning: [.WebGL-0x2c024ab400]GL Driver Message (OpenGL, Performance, GL_CLOSE_PATH_NV, High): GPU stall due to ReadPixels (this message will no longer repeat)"
+    "warning: [.WebGL-0x3c022ba200]GL Driver Message (OpenGL, Performance, GL_CLOSE_PATH_NV, High): GPU stall due to ReadPixels",
+    "warning: [.WebGL-0x3c022ba200]GL Driver Message (OpenGL, Performance, GL_CLOSE_PATH_NV, High): GPU stall due to ReadPixels",
+    "warning: [.WebGL-0x3c022ba200]GL Driver Message (OpenGL, Performance, GL_CLOSE_PATH_NV, High): GPU stall due to ReadPixels",
+    "warning: [.WebGL-0x3c022ba200]GL Driver Message (OpenGL, Performance, GL_CLOSE_PATH_NV, High): GPU stall due to ReadPixels (this message will no longer repeat)"
   ],
   "steps": [
     {
@@ -162,6 +162,21 @@
       "detail": "4 options"
     },
     {
+      "step": "tunnel view opens",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "step": "tunnel needs a live session",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "step": "no tunnel form without a session",
+      "ok": true,
+      "detail": ""
+    },
+    {
       "step": "theme switch applies",
       "ok": true,
       "detail": "#282828"
@@ -179,7 +194,7 @@
     {
       "step": "local session reaches online",
       "ok": true,
-      "detail": "VAULT Demo shell (dev bridge) terminal lokal \u00b7 ConPTY online DEV BRIDGE \u00b7 DATA DEMO 8 host tunnel \u00b7 M3 UTF-8 0.1.0"
+      "detail": "VAULT Demo shell (dev bridge) terminal lokal \u00b7 ConPTY online DEV BRIDGE \u00b7 DATA DEMO 8 host tunnel UTF-8 0.1.0"
     },
     {
       "step": "terminal canvas mounted",

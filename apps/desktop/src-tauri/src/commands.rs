@@ -25,6 +25,7 @@ use zeroize::Zeroizing;
 use crate::keychain;
 use crate::sessions::{Sessions, spawn_pty, spawn_ssh};
 use crate::state::AppState;
+use crate::tunnels::{TunnelDto, Tunnels};
 
 pub type CmdResult<T> = Result<T, CommandError>;
 
@@ -738,6 +739,7 @@ pub async fn session_open_ssh(
     app: AppHandle,
     state: State<'_, AppState>,
     sessions: State<'_, Arc<Sessions>>,
+    tunnels: State<'_, Arc<Tunnels>>,
     host_id: String,
     cols: u16,
     rows: u16,
@@ -763,6 +765,7 @@ pub async fn session_open_ssh(
     Ok(spawn_ssh(
         app,
         Arc::clone(sessions.inner()),
+        Arc::clone(tunnels.inner()),
         session,
         connection,
         on_data,
@@ -971,6 +974,44 @@ fn annotate_hop(error: SshError, chain: &[Host]) -> CommandError {
     mapped
 }
 
+/// Starts a local forward on the session that is already open. The listener is
+/// loopback only; see `Tunnels::check_bind`.
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub async fn tunnel_start(
+    sessions: State<'_, Arc<Sessions>>,
+    tunnels: State<'_, Arc<Tunnels>>,
+    session_id: String,
+    target_host: String,
+    target_port: u16,
+    bind_host: Option<String>,
+    bind_port: Option<u16>,
+) -> CmdResult<TunnelDto> {
+    let opener = sessions
+        .opener(&session_id)
+        .ok_or_else(|| CommandError::new("session", "sesi tidak dikenal atau sudah berakhir"))?;
+    tunnels
+        .start(
+            &session_id,
+            opener,
+            bind_host.as_deref().unwrap_or("127.0.0.1"),
+            bind_port.unwrap_or(0),
+            &target_host,
+            target_port,
+        )
+        .await
+}
+
+#[tauri::command]
+pub async fn tunnel_stop(tunnels: State<'_, Arc<Tunnels>>, id: String) -> CmdResult<()> {
+    tunnels.stop(&id)
+}
+
+#[tauri::command]
+pub async fn tunnel_list(tunnels: State<'_, Arc<Tunnels>>) -> CmdResult<Vec<TunnelDto>> {
+    Ok(tunnels.list())
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FileEntryDto {
@@ -1146,7 +1187,12 @@ pub async fn session_resize(
 }
 
 #[tauri::command]
-pub async fn session_close(sessions: State<'_, Arc<Sessions>>, id: String) -> CmdResult<()> {
+pub async fn session_close(
+    sessions: State<'_, Arc<Sessions>>,
+    tunnels: State<'_, Arc<Tunnels>>,
+    id: String,
+) -> CmdResult<()> {
+    tunnels.stop_session(&id);
     sessions.close(&id);
     Ok(())
 }

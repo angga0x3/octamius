@@ -387,3 +387,57 @@ async fn bulk_output_is_batched_and_fast_enough() {
     session.close().await;
     connection.close().await;
 }
+
+/// A local TCP listener whose connections ride the SSH session. The echo server
+/// stands in for a database that only the server can reach.
+#[tokio::test]
+async fn a_local_forward_carries_bytes_through_the_session() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let fixture = fixture_or_skip!();
+    let engine = engine(
+        Arc::new(MemoryVerifier::default()),
+        UnknownHostPolicy::TrustOnFirstUse,
+    );
+    let connection = engine.connect(single(&fixture)).await.expect("connect");
+    let (opener, driver) = lintas_ssh::split_connection(connection);
+    let driver = tokio::spawn(driver);
+
+    let echo = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let echo_addr = echo.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = echo.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let mut buffer = [0u8; 64];
+                if let Ok(read) = socket.read(&mut buffer).await {
+                    let _ = socket.write_all(&buffer[..read]).await;
+                }
+            });
+        }
+    });
+
+    let forward = lintas_ssh::start_local_forward(
+        opener,
+        "127.0.0.1:0".parse().unwrap(),
+        "127.0.0.1",
+        echo_addr.port(),
+    )
+    .await
+    .expect("listener");
+
+    let mut client = tokio::net::TcpStream::connect(forward.bind).await.unwrap();
+    client.write_all(b"tunnel-ping").await.unwrap();
+    let mut buffer = [0u8; 32];
+    let read = tokio::time::timeout(Duration::from_secs(10), client.read(&mut buffer))
+        .await
+        .expect("the tunnel must answer within ten seconds")
+        .unwrap();
+    assert_eq!(&buffer[..read], b"tunnel-ping");
+    assert_eq!(forward.accepted(), 1);
+
+    forward.stop();
+    driver.abort();
+}

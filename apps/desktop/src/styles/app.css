@@ -1658,3 +1658,66 @@
     width: 260px;
   }
 }
+
+/* ---------- tunnels ---------- */
+.tform {
+  display: grid;
+  grid-template-columns: 1.4fr 1.4fr 90px 100px auto;
+  align-items: end;
+  gap: 12px;
+  padding: 16px 0 18px;
+  border-bottom: 1px solid var(--line-2);
+}
+.tform .terr {
+  grid-column: 1 / -1;
+  min-height: 16px;
+  color: var(--flare);
+  font-size: 12px;
+}
+.tlist {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.trow {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 14px 2px;
+  border-bottom: 1px solid var(--line-2);
+}
+.ticon {
+  color: var(--bone-3);
+  flex-shrink: 0;
+}
+.tmain {
+  flex: 1;
+  min-width: 0;
+}
+.thead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.tbind {
+  font-size: 12.5px;
+  color: var(--acc);
+}
+.tarrow {
+  color: var(--bone-3);
+}
+.ttarget {
+  font-size: 12.5px;
+  color: var(--bone);
+}
+.tsub {
+  margin-top: 3px;
+  font-size: 11px;
+  color: var(--bone-3);
+}
+@media (max-width: 900px) {
+  .tform {
+    grid-template-columns: 1fr 1fr;
+  }
+}

@@ -62,6 +62,23 @@ export interface KeyImportInput {
   passphrase?: string | null;
 }
 
+export interface TunnelDto {
+  id: string;
+  sessionId: string;
+  bindAddress: string;
+  targetHost: string;
+  targetPort: number;
+  accepted: number;
+}
+
+export interface TunnelInput {
+  sessionId: string;
+  targetHost: string;
+  targetPort: number;
+  bindHost?: string | null;
+  bindPort?: number | null;
+}
+
 export interface VaultStatus {
   initialised: boolean;
   unlocked: boolean;

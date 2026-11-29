@@ -2,6 +2,7 @@ mod commands;
 mod keychain;
 mod sessions;
 mod state;
+mod tunnels;
 
 use tauri::Manager;
 
@@ -18,6 +19,7 @@ pub fn run() {
 
             app.manage(state::AppState::new(db, data_dir));
             app.manage(std::sync::Arc::new(sessions::Sessions::new()));
+            app.manage(std::sync::Arc::new(tunnels::Tunnels::new()));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -48,6 +50,9 @@ pub fn run() {
             commands::sftp_remove,
             commands::sftp_download,
             commands::sftp_upload,
+            commands::tunnel_start,
+            commands::tunnel_stop,
+            commands::tunnel_list,
         ])
         .run(tauri::generate_context!())
         .expect("gagal menjalankan Lintas");

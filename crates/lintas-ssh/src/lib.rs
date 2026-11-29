@@ -17,12 +17,14 @@
 
 pub mod batch;
 mod engine;
+pub mod forward;
 
 pub use batch::{BatchPolicy, Batcher};
 pub use engine::{
     BoxedStream, ByteStream, Connection, Engine, EngineConfig, Opener, Session, SessionWriter,
     TerminalSize, UnknownHostPolicy, split_connection,
 };
+pub use forward::{LocalForward, start_local_forward};
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};

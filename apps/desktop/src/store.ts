@@ -2,7 +2,16 @@ import { create } from "zustand";
 
 import { api, IpcError, IS_TAURI } from "./lib/ipc";
 import { listShells, type ShellProfile } from "./lib/session";
-import type { GroupDto, GroupInput, HostDto, HostInput, KeyDto, KeyImportInput } from "./lib/types";
+import type {
+  GroupDto,
+  GroupInput,
+  HostDto,
+  HostInput,
+  KeyDto,
+  KeyImportInput,
+  TunnelDto,
+  TunnelInput,
+} from "./lib/types";
 import { applyAccent, applyTheme } from "./theme";
 
 export type View = "hosts" | "keychain" | "tunnels" | "snippets" | "settings";
@@ -40,6 +49,7 @@ interface AppState {
   hosts: HostDto[];
   groups: GroupDto[];
   keys: KeyDto[];
+  tunnels: TunnelDto[];
   query: string;
   lineFilter: string | null;
   tagFilter: string | null;
@@ -80,6 +90,9 @@ interface AppState {
   generateKey: (label: string) => Promise<KeyDto>;
   importKey: (input: KeyImportInput) => Promise<KeyDto>;
   deleteKey: (id: string) => Promise<void>;
+  loadTunnels: () => Promise<void>;
+  startTunnel: (input: TunnelInput) => Promise<TunnelDto>;
+  stopTunnel: (id: string) => Promise<void>;
   openPlan: (hostId: string) => void;
   activateTab: (id: string) => void;
   closeTab: (id: string) => void;
@@ -108,6 +121,7 @@ export const useStore = create<AppState>()((set, get) => ({
   hosts: [],
   groups: [],
   keys: [],
+  tunnels: [],
   query: "",
   lineFilter: null,
   tagFilter: null,
@@ -171,6 +185,7 @@ export const useStore = create<AppState>()((set, get) => ({
       hosts: [],
       groups: [],
       keys: [],
+      tunnels: [],
       tabs: [HOME_TAB],
       activeTabId: "home",
       view: "hosts",
@@ -265,6 +280,33 @@ export const useStore = create<AppState>()((set, get) => ({
       await api.keyDelete(id);
       set((state) => ({ keys: state.keys.filter((key) => key.id !== id) }));
       get().toast("info", "Kunci dihapus.");
+    } catch (error) {
+      get().toast("err", message(error));
+    }
+  },
+
+  loadTunnels: async () => {
+    try {
+      set({ tunnels: await api.tunnelList() });
+    } catch {
+      // A poll during a lock or a dead bridge is not worth a toast; the view
+      // shows its own empty state.
+      set({ tunnels: [] });
+    }
+  },
+
+  startTunnel: async (input) => {
+    const tunnel = await api.tunnelStart(input);
+    set((state) => ({ tunnels: [...state.tunnels, tunnel] }));
+    get().toast("ok", `Tunnel ${tunnel.bindAddress} → ${tunnel.targetHost}:${tunnel.targetPort}.`);
+    return tunnel;
+  },
+
+  stopTunnel: async (id) => {
+    try {
+      await api.tunnelStop(id);
+      set((state) => ({ tunnels: state.tunnels.filter((tunnel) => tunnel.id !== id) }));
+      get().toast("info", "Tunnel dihentikan.");
     } catch (error) {
       get().toast("err", message(error));
     }

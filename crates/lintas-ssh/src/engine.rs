@@ -195,17 +195,48 @@ pub struct Opener {
     tx: mpsc::Sender<OpenRequest>,
 }
 
-struct OpenRequest {
-    name: String,
-    reply: oneshot::Sender<Result<BoxedStream, SshError>>,
+type Opened = oneshot::Sender<Result<BoxedStream, SshError>>;
+
+pub(crate) enum OpenRequest {
+    Subsystem {
+        name: String,
+        reply: Opened,
+    },
+    DirectTcpip {
+        host: String,
+        port: u16,
+        reply: Opened,
+    },
 }
 
 impl Opener {
+    /// Builds an opener with no connection behind it. Test-only path for code
+    /// that needs the handle shape without a server.
+    #[cfg(test)]
+    pub(crate) fn from_sender(tx: mpsc::Sender<OpenRequest>) -> Self {
+        Self { tx }
+    }
+
     pub async fn open_subsystem(&self, name: &str) -> Result<BoxedStream, SshError> {
         let (reply, answer) = oneshot::channel();
         self.tx
-            .send(OpenRequest {
+            .send(OpenRequest::Subsystem {
                 name: name.to_string(),
+                reply,
+            })
+            .await
+            .map_err(|_| SshError::ChannelClosed)?;
+        answer.await.map_err(|_| SshError::ChannelClosed)?
+    }
+
+    /// Opens a `direct-tcpip` channel. The target address is resolved by the
+    /// server, not by this machine, which is the whole point of a tunnel.
+    pub async fn open_direct_tcpip(&self, host: &str, port: u16) -> Result<BoxedStream, SshError> {
+        let (reply, answer) = oneshot::channel();
+        self.tx
+            .send(OpenRequest::DirectTcpip {
+                host: host.to_string(),
+                port,
                 reply,
             })
             .await
@@ -220,8 +251,19 @@ pub fn split_connection(connection: Connection) -> (Opener, impl Future<Output =
     let (tx, mut rx) = mpsc::channel::<OpenRequest>(8);
     let driver = async move {
         while let Some(request) = rx.recv().await {
-            let opened = connection.open_subsystem(&request.name).await;
-            let _ = request.reply.send(opened);
+            match request {
+                OpenRequest::Subsystem { name, reply } => {
+                    let _ = reply.send(connection.open_subsystem(&name).await);
+                }
+                OpenRequest::DirectTcpip { host, port, reply } => {
+                    let _ = reply.send(
+                        connection
+                            .open_direct_tcpip(&host, port)
+                            .await
+                            .map(|stream| Box::new(stream) as BoxedStream),
+                    );
+                }
+            }
         }
         connection.close().await;
     };

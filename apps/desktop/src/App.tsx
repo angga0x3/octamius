@@ -7,6 +7,7 @@ import { SettingsView } from "./features/settings/SettingsView";
 import { HostForm } from "./features/hosts/HostForm";
 import { HostsView } from "./features/hosts/HostsView";
 import { KeychainView } from "./features/keychain/KeychainView";
+import { TunnelsView } from "./features/tunnels/TunnelsView";
 import { LineForm } from "./features/hosts/LineForm";
 import { PlanView } from "./features/session/PlanView";
 import { SessionLayer } from "./features/session/SessionLayer";
@@ -101,6 +102,8 @@ export function App() {
                   <SettingsView />
                 ) : view === "keychain" ? (
                   <KeychainView />
+                ) : view === "tunnels" ? (
+                  <TunnelsView />
                 ) : (
                   <HostsView />
                 )}

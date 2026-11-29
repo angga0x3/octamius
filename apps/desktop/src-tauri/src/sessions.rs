@@ -17,6 +17,8 @@ use std::time::Duration;
 
 use lintas_pty::{LocalSession, PtySize};
 use lintas_ssh::{Connection, Opener, Session as SshSession, TerminalSize, split_connection};
+
+use crate::tunnels::Tunnels;
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{AppHandle, Emitter};
 use tokio::sync::{Notify, mpsc};
@@ -147,6 +149,7 @@ impl Sessions {
 pub fn spawn_ssh(
     app: AppHandle,
     sessions: Arc<Sessions>,
+    tunnels: Arc<Tunnels>,
     session: SshSession,
     connection: Connection,
     channel: Channel<InvokeResponseBody>,
@@ -192,6 +195,8 @@ pub fn spawn_ssh(
             }
         }
         writer.close().await;
+        // The opener is gone, so every listener for this session is now deaf.
+        tunnels.stop_session(&task_id);
         sessions.remove(&task_id);
         let _ = app.emit("session:closed", task_id);
     });

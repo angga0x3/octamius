@@ -10,6 +10,8 @@ import type {
   KeyDto,
   KeyGenerateInput,
   KeyImportInput,
+  TunnelDto,
+  TunnelInput,
   VaultStatus,
 } from "./types";
 
@@ -60,4 +62,14 @@ export const api = {
   keyGenerate: (input: KeyGenerateInput) => call<KeyDto>("key_generate", { input }),
   keyImport: (input: KeyImportInput) => call<KeyDto>("key_import", { input }),
   keyDelete: (id: string) => call<null>("key_delete", { id }),
+  tunnelList: () => call<TunnelDto[]>("tunnel_list"),
+  tunnelStart: (input: TunnelInput) =>
+    call<TunnelDto>("tunnel_start", {
+      sessionId: input.sessionId,
+      targetHost: input.targetHost,
+      targetPort: input.targetPort,
+      bindHost: input.bindHost ?? null,
+      bindPort: input.bindPort ?? null,
+    }),
+  tunnelStop: (id: string) => call<null>("tunnel_stop", { id }),
 };

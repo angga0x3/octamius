@@ -156,6 +156,15 @@ export async function demoCall(command: string, args?: Record<string, unknown>):
     }
     case "keys_list":
       return state.keys;
+    case "tunnel_list":
+      return [];
+    case "tunnel_start":
+      throw {
+        code: "session",
+        message: "Tunnel butuh sesi SSH. Dev bridge tidak punya sesi sungguhan.",
+      };
+    case "tunnel_stop":
+      return null;
     case "key_generate": {
       const input = args?.input as KeyGenerateInput;
       const key: KeyDto = {
