@@ -4,8 +4,8 @@ An SSH client and terminal manager for Windows. Open source, local first, no acc
 required, no telemetry.
 
 Status: **M3, SFTP and tunnels**. The vault, the SQLite schema, the importers, the SSH
-engine, the terminal, the keychain, jump chains, SFTP, local port forwarding and SOCKS5 are
-implemented and tested against a real OpenSSH server. Remote forwarding is still a contract.
+engine, the terminal, the keychain, jump chains, SFTP, local and SOCKS5 forwarding and SSH
+agent authentication are implemented and tested against a real OpenSSH server. Remote forwarding is still a contract.
 A Windows installer is built by CI on every push to `main`.
 
 ## Why this exists
@@ -34,7 +34,8 @@ server in phase 2 instead of a subscription.
 | Local port forwarding (loopback only, tied to the session, per-connection failure isolated) | Implemented, traffic round trip through a real sshd |
 | SOCKS5 dynamic forwarding (CONNECT, IPv4/IPv6/domain, remote DNS) | Implemented, 7 protocol tests plus a handshake against a real sshd |
 | Desktop UI (lock, hosts, keychain, tunnels, plan, settings, SFTP panel) | Implemented, 41 browser checks and 12 component tests |
-| Agent auth and remote forwarding | Not wired; contracts and engine only |
+| Agent auth (Unix `SSH_AUTH_SOCK`, Windows OpenSSH pipe, identity walk) | Implemented, 2 tests against a real ssh-agent |
+| Remote forwarding | Not wired; contract and engine only |
 
 Test suite: 106 unit tests (`cargo test --workspace`) plus 6 integration tests against a
 real OpenSSH server:

@@ -506,3 +506,162 @@ async fn a_socks_connect_reaches_a_server_only_the_session_can_see() {
     forward.stop();
     driver.abort();
 }
+
+/// A real ssh-agent holding the fixture key. The endpoint override exists for
+/// this and for people whose agent listens somewhere unusual.
+#[cfg(unix)]
+mod agent {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::{Child, Command};
+
+    struct Agent {
+        child: Child,
+        socket: std::path::PathBuf,
+        dir: std::path::PathBuf,
+    }
+
+    impl Drop for Agent {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn start() -> Option<Agent> {
+        let dir = std::env::temp_dir().join(format!(
+            "lintas-agent-{}",
+            std::process::id() as u64 * 1000 + rand_suffix()
+        ));
+        std::fs::create_dir_all(&dir).ok()?;
+        let socket = dir.join("agent.sock");
+        let child = Command::new("ssh-agent")
+            .arg("-a")
+            .arg(&socket)
+            .arg("-D")
+            .env_remove("SSH_AUTH_SOCK")
+            .spawn()
+            .ok()?;
+
+        // The socket appears a moment after the process starts.
+        for _ in 0..100 {
+            if socket.exists() {
+                return Some(Agent { child, socket, dir });
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        None
+    }
+
+    fn rand_suffix() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64 % 1_000_000)
+            .unwrap_or(0)
+    }
+
+    fn add_identity(agent: &Agent, key_path: &str) -> bool {
+        // ssh-add refuses a key that anyone else can read, and the fixture key is
+        // intentionally world-readable so the test process can read it.
+        let copy = agent.dir.join("id_ed25519");
+        if std::fs::copy(key_path, &copy).is_err() {
+            return false;
+        }
+        let _ = std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o600));
+        Command::new("ssh-add")
+            .arg(&copy)
+            .env("SSH_AUTH_SOCK", &agent.socket)
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(false)
+    }
+
+    fn agent_engine(socket: &std::path::Path) -> Engine {
+        Engine::new(
+            Arc::new(MemoryVerifier::default()),
+            EngineConfig {
+                unknown_host_policy: UnknownHostPolicy::TrustOnFirstUse,
+                agent_endpoint: Some(socket.to_path_buf()),
+                ..EngineConfig::default()
+            },
+        )
+    }
+
+    fn agent_request(fixture: &Fixture) -> ConnectRequest {
+        ConnectRequest {
+            hops: vec![Hop {
+                endpoint: Endpoint {
+                    hostname: fixture.host.clone(),
+                    port: fixture.port,
+                    username: fixture.user.clone(),
+                },
+                auth: AuthMaterial::Agent,
+            }],
+            terminal: TerminalSize { cols: 80, rows: 24 },
+        }
+    }
+
+    #[tokio::test]
+    async fn a_key_held_by_the_agent_authenticates_without_touching_the_file() {
+        let fixture = fixture_or_skip!();
+        let Some(agent) = start() else {
+            eprintln!("skipping: ssh-agent is not available");
+            return;
+        };
+        let key_path = std::env::var("LINTAS_TEST_SSH_KEY").unwrap();
+        if !add_identity(&agent, &key_path) {
+            eprintln!("skipping: ssh-add refused the fixture key");
+            return;
+        }
+
+        let connection = agent_engine(&agent.socket)
+            .connect(agent_request(&fixture))
+            .await
+            .expect("agent auth should connect");
+
+        let mut session = connection.open_shell(None).await.unwrap();
+        session
+            .write(b"printf 'agent-marker-%s\\n' 9\r")
+            .await
+            .unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let mut collected = String::new();
+        while Instant::now() < deadline {
+            match tokio::time::timeout(Duration::from_millis(500), session.recv()).await {
+                Ok(Some(chunk)) => {
+                    collected.push_str(&String::from_utf8_lossy(&chunk));
+                    if collected.contains("agent-marker-9") {
+                        break;
+                    }
+                }
+                Ok(None) => break,
+                Err(_) => {}
+            }
+        }
+        assert!(
+            collected.contains("agent-marker-9"),
+            "shell never echoed the marker: {collected:?}"
+        );
+        session.close().await;
+    }
+
+    #[tokio::test]
+    async fn an_empty_agent_says_what_to_do_instead_of_failing_silently() {
+        let fixture = fixture_or_skip!();
+        let Some(agent) = start() else {
+            eprintln!("skipping: ssh-agent is not available");
+            return;
+        };
+
+        let error = agent_engine(&agent.socket)
+            .connect(agent_request(&fixture))
+            .await
+            .err()
+            .expect("an agent with no identities must fail");
+        assert!(
+            format!("{error}").contains("ssh-add"),
+            "the message must name the fix: {error}"
+        );
+    }
+}

@@ -4,6 +4,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use russh::client::{self, AuthResult, Handle};
+use russh::keys::agent::AgentIdentity;
+use russh::keys::agent::client::AgentClient;
 use russh::keys::{HashAlg, PrivateKey, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
 use russh::{ChannelMsg, ChannelReadHalf, ChannelWriteHalf, Disconnect, SshId};
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -70,6 +72,10 @@ pub struct EngineConfig {
     pub batch: BatchPolicy,
     pub term: String,
     pub unknown_host_policy: UnknownHostPolicy,
+    /// Overrides the agent endpoint. Unix: a socket path. Windows: a named pipe
+    /// path. `None` means `SSH_AUTH_SOCK` on Unix and the OpenSSH agent pipe on
+    /// Windows, which is what almost everyone has.
+    pub agent_endpoint: Option<std::path::PathBuf>,
 }
 
 impl Default for EngineConfig {
@@ -80,6 +86,7 @@ impl Default for EngineConfig {
             batch: BatchPolicy::default(),
             term: "xterm-256color".to_string(),
             unknown_host_policy: UnknownHostPolicy::Reject,
+            agent_endpoint: None,
         }
     }
 }
@@ -149,7 +156,13 @@ impl Engine {
                     }
                 };
 
-            authenticate(&mut handle, &hop.endpoint.username, hop.auth).await?;
+            authenticate(
+                &mut handle,
+                &hop.endpoint.username,
+                hop.auth,
+                self.config.agent_endpoint.as_deref(),
+            )
+            .await?;
 
             if let Some(next) = next_endpoint {
                 let channel = handle
@@ -487,6 +500,7 @@ async fn authenticate(
     handle: &mut Handle<ClientHandler>,
     username: &str,
     auth: AuthMaterial,
+    agent_endpoint: Option<&std::path::Path>,
 ) -> Result<(), SshError> {
     let result = match auth {
         AuthMaterial::Password(password) => {
@@ -500,7 +514,13 @@ async fn authenticate(
             let key = PrivateKeyWithHashAlg::new(Arc::new(key), Some(HashAlg::Sha256));
             handle.authenticate_publickey(username, key).await?
         }
-        AuthMaterial::Agent => return Err(SshError::Unsupported("agent authentication")),
+        AuthMaterial::Agent => {
+            let agent = connect_agent(agent_endpoint).await?;
+            return match authenticate_with_agent(handle, username, agent).await? {
+                AuthResult::Success => Ok(()),
+                _ => Err(SshError::AuthFailed),
+            };
+        }
         AuthMaterial::KeyboardInteractive => {
             return Err(SshError::Unsupported("keyboard-interactive authentication"));
         }
@@ -510,6 +530,100 @@ async fn authenticate(
         AuthResult::Success => Ok(()),
         _ => Err(SshError::AuthFailed),
     }
+}
+
+/// Tries every identity the agent holds until one is accepted. The first is not
+/// necessarily the right one: a typical agent holds a personal key and a work
+/// key, and OpenSSH itself walks the list the same way.
+async fn authenticate_with_agent<R>(
+    handle: &mut Handle<ClientHandler>,
+    username: &str,
+    mut agent: AgentClient<R>,
+) -> Result<AuthResult, SshError>
+where
+    R: AsyncRead + AsyncWrite + Unpin + Send,
+{
+    let identities = agent
+        .request_identities()
+        .await
+        .map_err(|error| SshError::Connect(format!("ssh-agent: {error}")))?;
+    if identities.is_empty() {
+        return Err(SshError::Unsupported(
+            "ssh-agent tidak memegang identitas; tambahkan kunci dengan ssh-add",
+        ));
+    }
+
+    for identity in identities {
+        // Certificate identities would need the certificate to travel with the
+        // public key; plain keys are what Windows OpenSSH and pageant expose.
+        let AgentIdentity::PublicKey { key, .. } = &identity else {
+            continue;
+        };
+        match handle
+            .authenticate_publickey_with(
+                username.to_string(),
+                key.clone(),
+                Some(HashAlg::Sha256),
+                &mut agent,
+            )
+            .await
+        {
+            Ok(AuthResult::Success) => return Ok(AuthResult::Success),
+            // A refusal or a signer error is not fatal: the next identity may
+            // still work, and the server counts the attempts either way.
+            Ok(_) | Err(_) => continue,
+        }
+    }
+
+    Ok(AuthResult::Failure {
+        remaining_methods: russh::MethodSet::empty(),
+        partial_success: false,
+    })
+}
+
+#[cfg(unix)]
+async fn connect_agent(
+    endpoint: Option<&std::path::Path>,
+) -> Result<AgentClient<tokio::net::UnixStream>, SshError> {
+    let client = match endpoint {
+        Some(path) => AgentClient::connect_uds(path).await,
+        None => AgentClient::connect_env().await,
+    };
+    client.map_err(|error| match error {
+        russh::keys::Error::EnvVar(_) => SshError::Unsupported(
+            "SSH_AUTH_SOCK belum diset; jalankan ssh-agent atau pilih metode lain",
+        ),
+        russh::keys::Error::BadAuthSock => {
+            SshError::Unsupported("SSH_AUTH_SOCK menunjuk ke socket yang tidak ada")
+        }
+        other => SshError::Connect(format!("ssh-agent: {other}")),
+    })
+}
+
+#[cfg(windows)]
+async fn connect_agent(
+    endpoint: Option<&std::path::Path>,
+) -> Result<AgentClient<tokio::net::windows::named_pipe::NamedPipeClient>, SshError> {
+    // The OpenSSH for Windows agent. It only exists while the service runs, and
+    // a stopped service is the most common reason agent auth fails there.
+    let pipe = endpoint
+        .map(|path| path.to_path_buf())
+        .unwrap_or_else(|| std::path::PathBuf::from(r"\\.\pipe\openssh-ssh-agent"));
+    AgentClient::connect_named_pipe(&pipe)
+        .await
+        .map_err(|error| {
+            SshError::Unsupported(match error {
+                _ if is_missing_pipe(&error) => {
+                    "agen OpenSSH tidak berjalan; jalankan service ssh-agent"
+                }
+                _ => "tidak bisa menghubungi agen OpenSSH",
+            })
+        })
+}
+
+#[cfg(windows)]
+fn is_missing_pipe(error: &russh::keys::Error) -> bool {
+    matches!(error, russh::keys::Error::IO(io) if io.kind() == std::io::ErrorKind::NotFound)
 }
 
 struct ClientHandler {

@@ -123,9 +123,10 @@ impl From<SshError> for CommandError {
                 hop: None,
             },
             SshError::AuthFailed => Self::new("auth_failed", "autentikasi ditolak server"),
-            SshError::Unsupported(what) => {
-                Self::new("unsupported", format!("belum didukung: {what}"))
-            }
+            // The engine's messages already say what is missing and what to do
+            // about it; prefixing them made "agent is not running" read as a
+            // missing feature.
+            SshError::Unsupported(what) => Self::new("unsupported", what.to_string()),
             other => Self::new("ssh", other.to_string()),
         }
     }
