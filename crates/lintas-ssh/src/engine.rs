@@ -13,7 +13,8 @@ use tokio::time::timeout;
 
 use crate::batch::{BatchPolicy, Batcher};
 use crate::{
-    AuthMaterial, ConnectRequest, HostKeyFingerprint, KnownHostVerdict, KnownHostVerifier, SshError,
+    AuthMaterial, ConnectRequest, HostAddress, HostKeyFingerprint, KnownHostVerdict,
+    KnownHostVerifier, SshError,
 };
 
 /// A transport that can be a TCP socket or the stream of a `direct-tcpip`
@@ -420,6 +421,13 @@ struct ClientHandler {
 }
 
 impl ClientHandler {
+    fn address(&self) -> HostAddress {
+        HostAddress {
+            hostname: self.host.clone(),
+            port: self.port,
+        }
+    }
+
     fn reject(&self, error: SshError) {
         if let Ok(mut slot) = self.rejection.lock() {
             *slot = Some(error);
@@ -466,6 +474,7 @@ impl client::Handler for ClientHandler {
                 UnknownHostPolicy::Reject => {
                     self.reject(SshError::HostKeyUnknown {
                         presented: Box::new(presented),
+                        address: Box::new(self.address()),
                     });
                     Ok(false)
                 }
@@ -474,6 +483,7 @@ impl client::Handler for ClientHandler {
                 self.reject(SshError::HostKeyChanged {
                     presented: Box::new(presented),
                     stored: Box::new(stored),
+                    address: Box::new(self.address()),
                 });
                 Ok(false)
             }

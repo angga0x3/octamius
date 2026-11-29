@@ -102,17 +102,40 @@ export function TerminalTab({ tab, active }: { tab: Tab; active: boolean }) {
         .getState()
         .hosts.find((row) => row.id === tab.hostId);
       let password: string | null = null;
+      const hopPasswords: Record<string, string> = {};
 
-      // Two prompts at most: the host key, then the password, then one retry.
-      for (let attempt = 0; attempt < 4; attempt += 1) {
+      // One prompt per unknown host key and per hop that asks for a password.
+      // The cap is a loop guard, not a policy: a two hop chain needs two host
+      // keys plus at most one password per hop.
+      for (let attempt = 0; attempt < 8; attempt += 1) {
         try {
-          return await openSshSession(tab.hostId ?? "", term.cols, term.rows, password, handlers);
+          return await openSshSession(
+            tab.hostId ?? "",
+            term.cols,
+            term.rows,
+            password,
+            hopPasswords,
+            handlers,
+          );
         } catch (error) {
           const failure = error as SessionError;
           if (failure.code === "host_key_unknown" && failure.presented && host) {
-            const trusted = await askHostKey(host.hostname, host.port, failure.presented);
+            // A hop's key must be trusted against the hop's address, never the
+            // target's, or known_hosts ends up with the bastion key on the web
+            // server's row.
+            const hop = failure.hop;
+            const hostname = hop?.hostname ?? host.hostname;
+            const port = hop?.port ?? host.port;
+            const where = hop ? `${hop.label} (${hostname}:${port})` : hostname;
+            const trusted = await askHostKey(where, port, failure.presented);
             if (!trusted) throw failure;
-            await trustHostKey(host.hostname, host.port, failure.presented);
+            await trustHostKey(hostname, port, failure.presented);
+            continue;
+          }
+          if (failure.code === "hop_password_required" && failure.hop) {
+            const secret = await askPassword(failure.hop.label);
+            if (secret === null) throw failure;
+            hopPasswords[failure.hop.id] = secret;
             continue;
           }
           if (failure.code === "password_required" && host) {

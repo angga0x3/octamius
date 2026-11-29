@@ -40,6 +40,13 @@ pub struct HostKeyFingerprint {
     pub public_key: String,
 }
 
+/// The address a key was presented from, so a hop can be named in a dialog.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostAddress {
+    pub hostname: String,
+    pub port: u16,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum KnownHostVerdict {
     Match,
@@ -151,11 +158,17 @@ pub enum SshError {
     // Boxed because SshError is returned on the hot path (every write can fail)
     // and two inline fingerprints make it 144 bytes.
     #[error("host key is not known")]
-    HostKeyUnknown { presented: Box<HostKeyFingerprint> },
+    HostKeyUnknown {
+        presented: Box<HostKeyFingerprint>,
+        /// Which server in the chain presented it. Without this the UI can only
+        /// trust the target's row, which is the wrong row behind a jump host.
+        address: Box<HostAddress>,
+    },
     #[error("host key changed")]
     HostKeyChanged {
         presented: Box<HostKeyFingerprint>,
         stored: Box<HostKeyFingerprint>,
+        address: Box<HostAddress>,
     },
     #[error("authentication failed")]
     AuthFailed,

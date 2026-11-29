@@ -26,23 +26,38 @@ export interface SessionHandle {
 
 const encoder = new TextEncoder();
 
+/** A jump hop a failure belongs to, so prompts name the right server. */
+export interface HopRef {
+  id: string;
+  label: string;
+  hostname: string;
+  port: number;
+}
+
 export class SessionError extends Error {
   readonly code: string;
   readonly presented?: HostKeyInfo;
+  readonly hop?: HopRef;
 
-  constructor(code: string, message: string, presented?: HostKeyInfo) {
+  constructor(code: string, message: string, presented?: HostKeyInfo, hop?: HopRef) {
     super(message);
     this.name = "SessionError";
     this.code = code;
     if (presented) this.presented = presented;
+    if (hop) this.hop = hop;
   }
 }
 
 function toSessionError(error: unknown): SessionError {
   if (error instanceof IpcError) return new SessionError(error.code, error.message);
-  const dto = error as { code?: string; message?: string; presented?: HostKeyInfo };
+  const dto = error as {
+    code?: string;
+    message?: string;
+    presented?: HostKeyInfo;
+    hop?: HopRef;
+  };
   if (dto && typeof dto === "object" && typeof dto.code === "string") {
-    return new SessionError(dto.code, dto.message ?? "sesi gagal", dto.presented);
+    return new SessionError(dto.code, dto.message ?? "sesi gagal", dto.presented, dto.hop);
   }
   return new SessionError("unknown", error instanceof Error ? error.message : "sesi gagal");
 }
@@ -60,12 +75,14 @@ export async function listShells(): Promise<ShellProfile[]> {
   }
 }
 
-/** Opens a session. `password` is used for this attempt only and never stored. */
+/** Opens a session. `password` and `hopPasswords` are used for this attempt only
+ * and never stored. Hop passwords are keyed by host id. */
 export async function openSshSession(
   hostId: string,
   cols: number,
   rows: number,
   password: string | null,
+  hopPasswords: Record<string, string>,
   handlers: SessionHandlers,
 ): Promise<SessionHandle> {
   if (!IS_TAURI) {
@@ -74,7 +91,13 @@ export async function openSshSession(
       "Sesi SSH butuh aplikasi desktop. Di browser hanya terminal demo yang tersedia.",
     );
   }
-  return openTauriSession("session_open_ssh", { hostId, password }, cols, rows, handlers);
+  return openTauriSession(
+    "session_open_ssh",
+    { hostId, password, hopPasswords },
+    cols,
+    rows,
+    handlers,
+  );
 }
 
 export async function openLocalSession(

@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -36,6 +37,10 @@ pub struct CommandError {
     /// user, and re-deriving it would mean connecting twice.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub presented: Option<HostKeyDto>,
+    /// Set when the failure belongs to a jump hop rather than the target. The
+    /// dialog trusts the key against this address, not the target's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hop: Option<HopRefDto>,
 }
 
 #[derive(Debug, Serialize)]
@@ -56,12 +61,44 @@ impl From<&HostKeyFingerprint> for HostKeyDto {
     }
 }
 
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HopRefDto {
+    pub id: String,
+    pub label: String,
+    pub hostname: String,
+    pub port: u16,
+}
+
+impl From<&Host> for HopRefDto {
+    fn from(host: &Host) -> Self {
+        Self {
+            id: host.id.to_string(),
+            label: host.label.clone(),
+            hostname: host.hostname.clone(),
+            port: host.port,
+        }
+    }
+}
+
 impl CommandError {
     pub fn new(code: &str, message: impl Into<String>) -> Self {
         Self {
             code: code.to_string(),
             message: message.into(),
             presented: None,
+            hop: None,
+        }
+    }
+
+    /// A failure that belongs to one hop of the chain. The UI uses `hop` to
+    /// name the right server in the prompt.
+    fn at_hop(code: &str, message: impl Into<String>, hop: &Host) -> Self {
+        Self {
+            code: code.to_string(),
+            message: message.into(),
+            presented: None,
+            hop: Some(HopRefDto::from(hop)),
         }
     }
 }
@@ -69,15 +106,19 @@ impl CommandError {
 impl From<SshError> for CommandError {
     fn from(error: SshError) -> Self {
         match error {
-            SshError::HostKeyUnknown { presented } => Self {
+            SshError::HostKeyUnknown { presented, .. } => Self {
                 code: "host_key_unknown".into(),
                 message: "host key belum dikenal".into(),
                 presented: Some(HostKeyDto::from(presented.as_ref())),
+                hop: None,
             },
-            SshError::HostKeyChanged { presented, stored } => Self {
+            SshError::HostKeyChanged {
+                presented, stored, ..
+            } => Self {
                 code: "host_key_changed".into(),
                 message: format!("host key berubah, tersimpan {}", stored.sha256),
                 presented: Some(HostKeyDto::from(presented.as_ref())),
+                hop: None,
             },
             SshError::AuthFailed => Self::new("auth_failed", "autentikasi ditolak server"),
             SshError::Unsupported(what) => {
@@ -686,6 +727,7 @@ pub async fn session_open_ssh(
     cols: u16,
     rows: u16,
     password: Option<String>,
+    hop_passwords: Option<HashMap<String, String>>,
     on_data: Channel<InvokeResponseBody>,
 ) -> CmdResult<String> {
     // A locked vault must not be able to start a session: the whole point of the
@@ -693,7 +735,15 @@ pub async fn session_open_ssh(
     state.with_vault(|_| ())?;
 
     let id = HostId::parse(&host_id).map_err(|_| bad_input("id host tidak valid"))?;
-    let (session, connection) = connect_ssh(&state, id, cols, rows, password).await?;
+    let (session, connection) = connect_ssh(
+        &state,
+        id,
+        cols,
+        rows,
+        password,
+        &hop_passwords.unwrap_or_default(),
+    )
+    .await?;
 
     Ok(spawn_ssh(
         app,
@@ -706,42 +756,139 @@ pub async fn session_open_ssh(
 
 /// The connection path the command uses, without any Tauri types, so it can be
 /// tested against a real sshd.
+///
+/// `hop_passwords` is keyed by host id. A jump hop that needs a password and has
+/// none fails with `hop_password_required` before any socket is opened, which is
+/// what lets the UI ask once per hop instead of failing after three connections.
 pub(crate) async fn connect_ssh(
     state: &AppState,
     id: HostId,
     cols: u16,
     rows: u16,
     password: Option<String>,
+    hop_passwords: &HashMap<String, String>,
 ) -> CmdResult<(lintas_ssh::Session, Connection)> {
     state.with_vault(|_| ())?;
     let host = HostRepo::new(state.db.pool()).get(id).await?;
 
-    if !host.jump_hosts.is_empty() {
-        return Err(CommandError::new(
-            "jump_unsupported",
-            "jump host sudah tersimpan tapi belum bisa dipakai dari antarmuka",
-        ));
+    let mut chain = Vec::with_capacity(host.jump_hosts.len() + 1);
+    for jump_id in &host.jump_hosts {
+        let jump =
+            HostRepo::new(state.db.pool())
+                .get(*jump_id)
+                .await
+                .map_err(|error| match error {
+                    lintas_store::StoreError::NotFound => CommandError::new(
+                        "jump_missing",
+                        "jump host yang tersimpan sudah tidak ada",
+                    ),
+                    other => other.into(),
+                })?;
+        if !jump.jump_hosts.is_empty() {
+            return Err(CommandError::at_hop(
+                "jump_nested_unsupported",
+                format!(
+                    "{} punya jump host sendiri; rantai bersarang belum didukung",
+                    jump.label
+                ),
+                &jump,
+            ));
+        }
+        chain.push(jump);
+    }
+    chain.push(host);
+
+    let mut hops = Vec::with_capacity(chain.len());
+    for (index, node) in chain.iter().enumerate() {
+        let is_target = index + 1 == chain.len();
+        let username = node
+            .username
+            .clone()
+            .filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| {
+                let message = format!("{} belum punya username", node.label);
+                if is_target {
+                    CommandError::new("username_required", message)
+                } else {
+                    CommandError::at_hop("username_required", message, node)
+                }
+            })?;
+
+        hops.push(Hop {
+            endpoint: Endpoint {
+                hostname: node.hostname.clone(),
+                port: node.port,
+                username,
+            },
+            auth: auth_for(state, node, is_target, password.clone(), hop_passwords).await?,
+        });
     }
 
-    let username = host
-        .username
-        .clone()
-        .filter(|value| !value.trim().is_empty())
-        .ok_or_else(|| CommandError::new("username_required", "host belum punya username"))?;
+    let verifier = Arc::new(StoreKnownHosts {
+        pool: state.db.pool().clone(),
+    });
+    let engine = Engine::new(
+        verifier,
+        EngineConfig {
+            unknown_host_policy: UnknownHostPolicy::Reject,
+            ..EngineConfig::default()
+        },
+    );
 
-    let auth = match host.auth_method {
+    let request = ConnectRequest {
+        hops,
+        terminal: TerminalSize {
+            cols: u32::from(cols),
+            rows: u32::from(rows),
+        },
+    };
+
+    let connection = match engine.connect(request).await {
+        Ok(connection) => connection,
+        Err(error) => return Err(annotate_hop(error, &chain)),
+    };
+    let session = connection.open_shell(None).await?;
+    Ok((session, connection))
+}
+
+/// Resolves one node's credential. The target may use the password the user just
+/// typed; hops may only use a password already collected for that hop, or a key
+/// from the keychain. Guessing is what produces three failed logins in a row.
+async fn auth_for(
+    state: &AppState,
+    node: &Host,
+    is_target: bool,
+    target_password: Option<String>,
+    hop_passwords: &HashMap<String, String>,
+) -> CmdResult<AuthMaterial> {
+    match node.auth_method {
         AuthMethod::Password | AuthMethod::Prompt => {
-            let password = password
-                .filter(|value| !value.is_empty())
-                .ok_or_else(|| CommandError::new("password_required", "password diperlukan"))?;
-            AuthMaterial::Password(Zeroizing::new(password))
+            let candidate = if is_target {
+                target_password
+            } else {
+                hop_passwords.get(&node.id.to_string()).cloned()
+            };
+            let password = candidate.filter(|value| !value.is_empty()).ok_or_else(|| {
+                if is_target {
+                    CommandError::new("password_required", "password diperlukan")
+                } else {
+                    CommandError::at_hop(
+                        "hop_password_required",
+                        format!("{} butuh password", node.label),
+                        node,
+                    )
+                }
+            })?;
+            Ok(AuthMaterial::Password(Zeroizing::new(password)))
         }
         AuthMethod::Key => {
-            let key_id = host.key_id.ok_or_else(|| {
-                CommandError::new(
-                    "key_required",
-                    "host ini memakai kunci tapi belum memilihnya",
-                )
+            let key_id = node.key_id.ok_or_else(|| {
+                let message = format!("{} memakai kunci tapi belum memilihnya", node.label);
+                if is_target {
+                    CommandError::new("key_required", message)
+                } else {
+                    CommandError::at_hop("key_required", message, node)
+                }
             })?;
             let blob = KeyRepo::new(state.db.pool())
                 .private_key_enc(key_id)
@@ -758,53 +905,56 @@ pub(crate) async fn connect_ssh(
             let plaintext = state.with_vault(|vault| vault.open_field(&aad, &blob))??;
             let text = String::from_utf8(plaintext.to_vec())
                 .map_err(|_| CommandError::new("bad_key", "kunci tersimpan rusak"))?;
-            AuthMaterial::Key {
+            Ok(AuthMaterial::Key {
                 private_key: Zeroizing::new(text),
-            }
+            })
         }
-        AuthMethod::Agent => {
-            return Err(CommandError::new(
+        AuthMethod::Agent => Err(if is_target {
+            CommandError::new(
                 "unsupported",
                 "SSH agent menunggu modul platform Windows (M2)",
-            ));
-        }
-        AuthMethod::KeyboardInteractive => {
-            return Err(CommandError::new(
+            )
+        } else {
+            CommandError::at_hop(
                 "unsupported",
-                "keyboard-interactive menunggu M2",
-            ));
+                format!("{} memakai agent, belum didukung", node.label),
+                node,
+            )
+        }),
+        AuthMethod::KeyboardInteractive => Err(if is_target {
+            CommandError::new("unsupported", "keyboard-interactive menunggu M2")
+        } else {
+            CommandError::at_hop(
+                "unsupported",
+                format!(
+                    "{} memakai keyboard-interactive, belum didukung",
+                    node.label
+                ),
+                node,
+            )
+        }),
+    }
+}
+
+/// Names the hop that refused its host key. Without this the dialog would offer
+/// to trust the target's address for the bastion's key.
+fn annotate_hop(error: SshError, chain: &[Host]) -> CommandError {
+    let address = match &error {
+        SshError::HostKeyUnknown { address, .. } | SshError::HostKeyChanged { address, .. } => {
+            Some(address.as_ref().clone())
         }
+        _ => None,
     };
-
-    let verifier = Arc::new(StoreKnownHosts {
-        pool: state.db.pool().clone(),
-    });
-    let engine = Engine::new(
-        verifier,
-        EngineConfig {
-            unknown_host_policy: UnknownHostPolicy::Reject,
-            ..EngineConfig::default()
-        },
-    );
-
-    let request = ConnectRequest {
-        hops: vec![Hop {
-            endpoint: Endpoint {
-                hostname: host.hostname.clone(),
-                port: host.port,
-                username,
-            },
-            auth,
-        }],
-        terminal: TerminalSize {
-            cols: u32::from(cols),
-            rows: u32::from(rows),
-        },
-    };
-
-    let connection: Connection = engine.connect(request).await?;
-    let session = connection.open_shell(None).await?;
-    Ok((session, connection))
+    let mut mapped = CommandError::from(error);
+    if let Some(address) = address {
+        if let Some(node) = chain
+            .iter()
+            .find(|node| node.hostname == address.hostname && node.port == address.port)
+        {
+            mapped.hop = Some(HopRefDto::from(node));
+        }
+    }
+    mapped
 }
 
 #[tauri::command]
@@ -941,8 +1091,18 @@ mod tests {
 
         // First attempt: the key is unknown, so the connection must abort and hand
         // back the fingerprint.
-        let error =
-            expect_error(connect_ssh(&state, host.id, 100, 30, Some(password.clone())).await).await;
+        let error = expect_error(
+            connect_ssh(
+                &state,
+                host.id,
+                100,
+                30,
+                Some(password.clone()),
+                &HashMap::new(),
+            )
+            .await,
+        )
+        .await;
         assert_eq!(error.code, "host_key_unknown");
         let presented = error.presented.expect("fingerprint must be reported");
         assert_eq!(presented.key_type, "ssh-ed25519");
@@ -964,9 +1124,10 @@ mod tests {
             .await
             .unwrap();
 
-        let (mut session, _connection) = connect_ssh(&state, host.id, 100, 30, Some(password))
-            .await
-            .expect("second attempt should connect");
+        let (mut session, _connection) =
+            connect_ssh(&state, host.id, 100, 30, Some(password), &HashMap::new())
+                .await
+                .expect("second attempt should connect");
 
         let collected = read_marker(&mut session, "ssh-marker").await;
         assert!(
@@ -1004,7 +1165,8 @@ mod tests {
         host.key_id = Some(key_id);
         HostRepo::new(state.db.pool()).upsert(&host).await.unwrap();
 
-        let error = expect_error(connect_ssh(&state, host.id, 100, 30, None).await).await;
+        let error =
+            expect_error(connect_ssh(&state, host.id, 100, 30, None, &HashMap::new()).await).await;
         assert_eq!(error.code, "host_key_unknown");
         let presented = error.presented.expect("fingerprint must be reported");
         KnownHostRepo::new(state.db.pool())
@@ -1018,15 +1180,134 @@ mod tests {
             .await
             .unwrap();
 
-        let (mut session, _connection) = connect_ssh(&state, host.id, 100, 30, None)
-            .await
-            .expect("key auth should connect");
+        let (mut session, _connection) =
+            connect_ssh(&state, host.id, 100, 30, None, &HashMap::new())
+                .await
+                .expect("key auth should connect");
         let collected = read_marker(&mut session, "key-marker").await;
         assert!(
             collected.contains("key-marker-7"),
             "shell never echoed the marker: {collected:?}"
         );
         session.close().await;
+    }
+
+    /// Two fixture servers, one reached through the other. Each hop has its own
+    /// host key check, and the error must name the hop that refused.
+    #[tokio::test]
+    async fn a_jump_chain_reaches_the_far_server_through_the_near_one() {
+        let Ok(path) = std::env::var("LINTAS_TEST_SSH_KEY") else {
+            eprintln!("skipping: LINTAS_TEST_SSH_KEY is not set");
+            return;
+        };
+        let (Some(near_port), Some(far_port)) = (
+            env_u16("LINTAS_TEST_SSH_PORT"),
+            env_u16("LINTAS_TEST_SSH_JUMP_PORT"),
+        ) else {
+            eprintln!("skipping: LINTAS_TEST_SSH_PORT / JUMP_PORT are not set");
+            return;
+        };
+        let user = std::env::var("LINTAS_TEST_SSH_USER").unwrap_or_else(|_| "lintastest".into());
+
+        let state = unlocked(Database::in_memory().await.unwrap());
+        let body = std::fs::read_to_string(&path).unwrap();
+        let key = persist_key(&state, "fixture", keychain::parse(&body, None).unwrap())
+            .await
+            .unwrap();
+        let key_id = KeyId::parse(&key.id).unwrap();
+        let hosts = HostRepo::new(state.db.pool());
+
+        let mut near = Host::new("near", "127.0.0.1");
+        near.port = near_port;
+        near.username = Some(user.clone());
+        near.auth_method = AuthMethod::Key;
+        near.key_id = Some(key_id);
+        hosts.upsert(&near).await.unwrap();
+
+        let mut far = Host::new("far", "127.0.0.1");
+        far.port = far_port;
+        far.username = Some(user);
+        far.auth_method = AuthMethod::Key;
+        far.key_id = Some(key_id);
+        far.jump_hosts = vec![near.id];
+        hosts.upsert(&far).await.unwrap();
+
+        // The near hop's key is unknown first, and the error must point at it.
+        let error =
+            expect_error(connect_ssh(&state, far.id, 100, 30, None, &HashMap::new()).await).await;
+        assert_eq!(error.code, "host_key_unknown");
+        let hop = error.hop.expect("the refusing hop must be named");
+        assert_eq!(hop.id, near.id.to_string());
+        assert_eq!(hop.port, near_port);
+        let presented = error.presented.unwrap();
+        KnownHostRepo::new(state.db.pool())
+            .accept(
+                &hop.hostname,
+                hop.port,
+                &presented.key_type,
+                &presented.public_key,
+                &presented.sha256,
+            )
+            .await
+            .unwrap();
+
+        // Then the far hop's key, which is a different known_hosts row.
+        let error =
+            expect_error(connect_ssh(&state, far.id, 100, 30, None, &HashMap::new()).await).await;
+        assert_eq!(error.code, "host_key_unknown");
+        let hop = error.hop.expect("the refusing hop must be named");
+        assert_eq!(hop.id, far.id.to_string());
+        assert_eq!(hop.port, far_port);
+        let presented = error.presented.unwrap();
+        KnownHostRepo::new(state.db.pool())
+            .accept(
+                &hop.hostname,
+                hop.port,
+                &presented.key_type,
+                &presented.public_key,
+                &presented.sha256,
+            )
+            .await
+            .unwrap();
+
+        let (mut session, _connection) =
+            connect_ssh(&state, far.id, 100, 30, None, &HashMap::new())
+                .await
+                .expect("the chain should connect once both keys are trusted");
+        let collected = read_marker(&mut session, "jump-marker").await;
+        assert!(
+            collected.contains("jump-marker-7"),
+            "shell never echoed the marker: {collected:?}"
+        );
+        session.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_jump_hop_that_needs_a_password_asks_for_that_hop() {
+        let state = unlocked(Database::in_memory().await.unwrap());
+        let hosts = HostRepo::new(state.db.pool());
+
+        let mut bastion = Host::new("bastion", "10.0.0.1");
+        bastion.username = Some("ops".into());
+        bastion.auth_method = AuthMethod::Password;
+        hosts.upsert(&bastion).await.unwrap();
+
+        let mut target = Host::new("web", "10.0.0.5");
+        target.username = Some("deploy".into());
+        target.auth_method = AuthMethod::Key;
+        target.key_id = Some({
+            let dto = persist_key(&state, "k", keychain::generate_ed25519().unwrap())
+                .await
+                .unwrap();
+            KeyId::parse(&dto.id).unwrap()
+        });
+        target.jump_hosts = vec![bastion.id];
+        hosts.upsert(&target).await.unwrap();
+
+        let error =
+            expect_error(connect_ssh(&state, target.id, 80, 24, None, &HashMap::new()).await).await;
+        assert_eq!(error.code, "hop_password_required");
+        assert_eq!(error.hop.expect("hop must be named").label, "bastion");
     }
 
     #[tokio::test]
@@ -1076,7 +1357,8 @@ mod tests {
         host.auth_method = AuthMethod::Password;
         HostRepo::new(state.db.pool()).upsert(&host).await.unwrap();
 
-        let error = expect_error(connect_ssh(&state, host.id, 80, 24, None).await).await;
+        let error =
+            expect_error(connect_ssh(&state, host.id, 80, 24, None, &HashMap::new()).await).await;
         assert_eq!(error.code, "password_required");
     }
 
@@ -1089,8 +1371,10 @@ mod tests {
         host.auth_method = AuthMethod::Password;
         HostRepo::new(state.db.pool()).upsert(&host).await.unwrap();
 
-        let error =
-            expect_error(connect_ssh(&state, host.id, 80, 24, Some("x".into())).await).await;
+        let error = expect_error(
+            connect_ssh(&state, host.id, 80, 24, Some("x".into()), &HashMap::new()).await,
+        )
+        .await;
         assert_eq!(error.code, "vault_locked");
     }
 
@@ -1102,7 +1386,8 @@ mod tests {
         host.auth_method = AuthMethod::Agent;
         HostRepo::new(state.db.pool()).upsert(&host).await.unwrap();
 
-        let error = expect_error(connect_ssh(&state, host.id, 80, 24, None).await).await;
+        let error =
+            expect_error(connect_ssh(&state, host.id, 80, 24, None, &HashMap::new()).await).await;
         assert_eq!(error.code, "unsupported");
     }
 }

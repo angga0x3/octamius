@@ -210,7 +210,8 @@ async fn unknown_host_key_is_refused_with_the_fingerprint() {
         .err()
         .expect("an unknown host key must abort the connection");
     match error {
-        SshError::HostKeyUnknown { presented } => {
+        SshError::HostKeyUnknown { presented, address } => {
+            assert_eq!(address.port, fixture.port);
             assert_eq!(presented.key_type, "ssh-ed25519");
             assert!(
                 presented.sha256.starts_with("SHA256:"),
@@ -256,7 +257,12 @@ async fn a_changed_host_key_is_refused() {
         .err()
         .expect("a changed host key must abort the connection");
     match error {
-        SshError::HostKeyChanged { presented, stored } => {
+        SshError::HostKeyChanged {
+            presented,
+            stored,
+            address,
+        } => {
+            assert_eq!(address.port, fixture.port);
             assert_eq!(stored.sha256, "SHA256:stored-key-on-record");
             assert!(presented.sha256.starts_with("SHA256:"));
         }

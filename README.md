@@ -29,8 +29,9 @@ server in phase 2 instead of a subscription.
 | Keychain (Ed25519 generation, OpenSSH/PEM/PPK import, sealed at rest) | Implemented, 7 unit tests plus key auth against a real sshd; PPK and passphrase keys are converted at import |
 | `lintas-platform` | Contracts only |
 | `lintas-sftp`, `lintas-pty` | PTY implemented; SFTP is a contract |
+| Jump chains (every hop authenticated, per-hop host keys, password prompt per hop) | Implemented, 2 tests against two chained sshd instances |
 | Desktop UI (lock, hosts, keychain, plan, settings) | Implemented, 37 UI checks |
-| Agent auth, SFTP, jump hosts, tunnels in the UI | Not wired; contracts and engine only |
+| Agent auth, SFTP, tunnels in the UI | Not wired; contracts and engine only |
 
 Test suite: 106 unit tests (`cargo test --workspace`) plus 6 integration tests against a
 real OpenSSH server:
