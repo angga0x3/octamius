@@ -182,9 +182,11 @@ jobs:
         working-directory: apps/desktop/src-tauri
         run: cargo test --release --lib
 
-      - name: Build the NSIS installer
+      # The bundle list lives in tauri.conf.json; passing --bundles here silently
+      # overrode it and the MSI never got built.
+      - name: Build the installers
         working-directory: apps/desktop
-        run: pnpm exec tauri build --bundles nsis
+        run: pnpm exec tauri build
 
       - name: Smoke launch the built app
         shell: pwsh
