@@ -3,10 +3,10 @@
 An SSH client and terminal manager for Windows. Open source, local first, no account
 required, no telemetry.
 
-Status: **M2, keychain**. The vault, the SQLite schema, the importers, the SSH engine, the
-terminal and the keychain are implemented and tested against a real OpenSSH server. SFTP
-and tunnels are still contracts. A Windows installer is built by CI on every push to
-`main`.
+Status: **M3, SFTP**. The vault, the SQLite schema, the importers, the SSH
+engine, the terminal, the keychain, jump chains and SFTP are implemented and tested against
+a real OpenSSH server. Tunnels are still a contract. A Windows installer is built by CI on
+every push to `main`.
 
 ## Why this exists
 
@@ -28,9 +28,10 @@ server in phase 2 instead of a subscription.
 | SSH and local terminal in the UI (xterm.js, raw IPC channel, ack backpressure) | Implemented; password and key auth |
 | Keychain (Ed25519 generation, OpenSSH/PEM/PPK import, sealed at rest) | Implemented, 7 unit tests plus key auth against a real sshd; PPK and passphrase keys are converted at import |
 | `lintas-platform` | Contracts only |
-| `lintas-sftp`, `lintas-pty` | PTY implemented; SFTP is a contract |
+| `lintas-sftp` (list, mkdir, rename, remove, streaming upload and download) | Implemented, 4 tests plus a round trip against a real sshd |
+| `lintas-pty` | Implemented, shell detection and ConPTY on Windows |
 | Jump chains (every hop authenticated, per-hop host keys, password prompt per hop) | Implemented, 2 tests against two chained sshd instances |
-| Desktop UI (lock, hosts, keychain, plan, settings) | Implemented, 37 UI checks |
+| Desktop UI (lock, hosts, keychain, plan, settings, SFTP panel) | Implemented, 38 browser checks and 7 component tests |
 | Agent auth, SFTP, tunnels in the UI | Not wired; contracts and engine only |
 
 Test suite: 106 unit tests (`cargo test --workspace`) plus 6 integration tests against a
@@ -78,7 +79,7 @@ crates/lintas-vault     Argon2id KDF, XChaCha20-Poly1305 field sealing, DEK rota
 crates/lintas-store     SQLite, migrations, repositories
 crates/lintas-import    ssh_config and PPK parsers
 crates/lintas-ssh       russh engine: host key policy, batching, sessions
-crates/lintas-sftp      SFTP contract, transfer bookkeeping
+crates/lintas-sftp      SFTP client, streaming transfers, path normalisation
 crates/lintas-pty       shell detection and PTY sessions (ConPTY on Windows)
 crates/lintas-platform  OS traits: PTY backend, secret store, biometric gate
 docs/adr                architecture decisions

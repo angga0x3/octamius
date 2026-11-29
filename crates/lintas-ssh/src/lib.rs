@@ -20,7 +20,8 @@ mod engine;
 
 pub use batch::{BatchPolicy, Batcher};
 pub use engine::{
-    Connection, Engine, EngineConfig, Session, SessionWriter, TerminalSize, UnknownHostPolicy,
+    BoxedStream, ByteStream, Connection, Engine, EngineConfig, Opener, Session, SessionWriter,
+    TerminalSize, UnknownHostPolicy, split_connection,
 };
 
 use async_trait::async_trait;

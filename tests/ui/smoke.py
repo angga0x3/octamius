@@ -198,6 +198,10 @@ with sync_playwright() as p:
     page.keyboard.type("help")
     page.keyboard.press("Enter")
     page.wait_for_timeout(400)
+    step(
+        "file panel stays closed for a local shell",
+        page.locator(".statusbar button", has_text="berkas").count() == 0,
+    )
     status = page.locator(".statusbar").inner_text()
     step("local session reaches online", "online" in status, status.replace("\n", " "))
     step("terminal canvas mounted", page.locator(".termhost .xterm-screen").count() == 1)

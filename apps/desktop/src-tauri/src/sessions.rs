@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use lintas_pty::{LocalSession, PtySize};
-use lintas_ssh::{Connection, Session as SshSession, TerminalSize};
+use lintas_ssh::{Connection, Opener, Session as SshSession, TerminalSize, split_connection};
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{AppHandle, Emitter};
 use tokio::sync::{Notify, mpsc};
@@ -60,6 +60,8 @@ impl Gate {
 struct Entry {
     input: mpsc::UnboundedSender<Input>,
     gate: Arc<Gate>,
+    /// Present for SSH sessions. Local PTYs have no SSH connection to borrow.
+    opener: Option<Opener>,
 }
 
 #[derive(Default)]
@@ -72,10 +74,31 @@ impl Sessions {
         Self::default()
     }
 
-    fn insert(&self, id: String, input: mpsc::UnboundedSender<Input>, gate: Arc<Gate>) {
+    fn insert(
+        &self,
+        id: String,
+        input: mpsc::UnboundedSender<Input>,
+        gate: Arc<Gate>,
+        opener: Option<Opener>,
+    ) {
         if let Ok(mut entries) = self.entries.lock() {
-            entries.insert(id, Entry { input, gate });
+            entries.insert(
+                id,
+                Entry {
+                    input,
+                    gate,
+                    opener,
+                },
+            );
         }
+    }
+
+    /// Cloneable handle for opening extra channels (SFTP) on a live session.
+    pub fn opener(&self, id: &str) -> Option<Opener> {
+        self.entries
+            .lock()
+            .ok()
+            .and_then(|entries| entries.get(id).and_then(|entry| entry.opener.clone()))
     }
 
     fn remove(&self, id: &str) {
@@ -131,13 +154,16 @@ pub fn spawn_ssh(
     let id = uuid::Uuid::now_v7().to_string();
     let (tx, mut rx) = mpsc::unbounded_channel();
     let gate = Gate::new();
-    sessions.insert(id.clone(), tx, Arc::clone(&gate));
+
+    // One owner for the connection: the driver future holds it and serves SFTP
+    // channel requests. The pump keeps a clone so the driver outlives the shell.
+    let (opener, driver) = split_connection(connection);
+    tauri::async_runtime::spawn(driver);
+    sessions.insert(id.clone(), tx, Arc::clone(&gate), Some(opener.clone()));
 
     let task_id = id.clone();
     tauri::async_runtime::spawn(async move {
-        // Dropping the connection would tear down the transport the session rides
-        // on, so it is moved into the task and only released when the pump ends.
-        let _connection = connection;
+        let _opener = opener;
         let (writer, mut output) = session.split();
         loop {
             tokio::select! {
@@ -186,7 +212,7 @@ pub fn spawn_pty(
     let id = uuid::Uuid::now_v7().to_string();
     let (tx, mut rx) = mpsc::unbounded_channel();
     let gate = Gate::new();
-    sessions.insert(id.clone(), tx, Arc::clone(&gate));
+    sessions.insert(id.clone(), tx, Arc::clone(&gate), None);
 
     // Blocking reads live on a plain thread; the bounded channel is what stops the
     // reader when the renderer falls behind.

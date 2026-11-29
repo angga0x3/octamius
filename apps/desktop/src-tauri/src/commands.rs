@@ -4,6 +4,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use lintas_core::{AuthMethod, GroupId, Host, HostId, KeyId};
 use lintas_pty::{LocalSession, PtySize, ShellKind, detect_shells};
+use lintas_sftp::{FileEntry, RemoteFs, SftpError};
 use lintas_ssh::{
     AuthMaterial, ConnectRequest, Connection, Endpoint, Engine, EngineConfig, Hop,
     HostKeyFingerprint, KnownHostVerdict, KnownHostVerifier, SshError, TerminalSize,
@@ -36,11 +37,11 @@ pub struct CommandError {
     /// Present for host key failures: the UI needs the fingerprint to ask the
     /// user, and re-deriving it would mean connecting twice.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub presented: Option<HostKeyDto>,
+    pub presented: Option<Box<HostKeyDto>>,
     /// Set when the failure belongs to a jump hop rather than the target. The
     /// dialog trusts the key against this address, not the target's.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub hop: Option<HopRefDto>,
+    pub hop: Option<Box<HopRefDto>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -98,7 +99,7 @@ impl CommandError {
             code: code.to_string(),
             message: message.into(),
             presented: None,
-            hop: Some(HopRefDto::from(hop)),
+            hop: Some(Box::new(HopRefDto::from(hop))),
         }
     }
 }
@@ -109,7 +110,7 @@ impl From<SshError> for CommandError {
             SshError::HostKeyUnknown { presented, .. } => Self {
                 code: "host_key_unknown".into(),
                 message: "host key belum dikenal".into(),
-                presented: Some(HostKeyDto::from(presented.as_ref())),
+                presented: Some(Box::new(HostKeyDto::from(presented.as_ref()))),
                 hop: None,
             },
             SshError::HostKeyChanged {
@@ -117,7 +118,7 @@ impl From<SshError> for CommandError {
             } => Self {
                 code: "host_key_changed".into(),
                 message: format!("host key berubah, tersimpan {}", stored.sha256),
-                presented: Some(HostKeyDto::from(presented.as_ref())),
+                presented: Some(Box::new(HostKeyDto::from(presented.as_ref()))),
                 hop: None,
             },
             SshError::AuthFailed => Self::new("auth_failed", "autentikasi ditolak server"),
@@ -126,6 +127,20 @@ impl From<SshError> for CommandError {
             }
             other => Self::new("ssh", other.to_string()),
         }
+    }
+}
+
+impl From<SftpError> for CommandError {
+    fn from(error: SftpError) -> Self {
+        let code = match &error {
+            SftpError::NotFound(_) => "not_found",
+            SftpError::Denied(_) => "denied",
+            SftpError::PathEscape => "path_escape",
+            SftpError::Unsupported(_) => "unsupported",
+            SftpError::SessionClosed => "session",
+            _ => "sftp",
+        };
+        Self::new(code, error.to_string())
     }
 }
 
@@ -946,15 +961,165 @@ fn annotate_hop(error: SshError, chain: &[Host]) -> CommandError {
         _ => None,
     };
     let mut mapped = CommandError::from(error);
-    if let Some(address) = address {
-        if let Some(node) = chain
+    if let Some(address) = address
+        && let Some(node) = chain
             .iter()
             .find(|node| node.hostname == address.hostname && node.port == address.port)
-        {
-            mapped.hop = Some(HopRefDto::from(node));
-        }
+    {
+        mapped.hop = Some(Box::new(HopRefDto::from(node)));
     }
     mapped
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileEntryDto {
+    pub name: String,
+    pub path: String,
+    pub kind: lintas_sftp::EntryKind,
+    pub size: u64,
+    pub mode: Option<u32>,
+    pub modified_at: Option<i64>,
+}
+
+impl From<&FileEntry> for FileEntryDto {
+    fn from(entry: &FileEntry) -> Self {
+        Self {
+            name: entry.name.clone(),
+            path: entry.path.clone(),
+            kind: entry.kind,
+            size: entry.size,
+            mode: entry.mode,
+            modified_at: entry.modified_at,
+        }
+    }
+}
+
+/// Opens one SFTP subsystem channel on a live session. One channel per call
+/// keeps the command stateless; a directory listing costs a channel plus a
+/// handful of packets, which is cheaper than the bookkeeping to share one.
+async fn open_sftp(sessions: &Sessions, session_id: &str) -> CmdResult<RemoteFs> {
+    let opener = sessions
+        .opener(session_id)
+        .ok_or_else(|| CommandError::new("session", "sesi tidak dikenal atau sudah berakhir"))?;
+    let stream = opener
+        .open_subsystem("sftp")
+        .await
+        .map_err(|error| CommandError::new("sftp", format!("sftp tidak tersedia: {error}")))?;
+    Ok(RemoteFs::open(stream).await?)
+}
+
+async fn sftp_entries(fs: &RemoteFs, path: &str) -> CmdResult<Vec<FileEntryDto>> {
+    let entries = fs.list(path).await?;
+    Ok(entries.iter().map(FileEntryDto::from).collect())
+}
+
+#[tauri::command]
+pub async fn sftp_list(
+    sessions: State<'_, Arc<Sessions>>,
+    session_id: String,
+    path: String,
+) -> CmdResult<Vec<FileEntryDto>> {
+    let fs = open_sftp(&sessions, &session_id).await?;
+    let entries = sftp_entries(&fs, &path).await;
+    fs.close().await;
+    entries
+}
+
+#[tauri::command]
+pub async fn sftp_mkdir(
+    sessions: State<'_, Arc<Sessions>>,
+    session_id: String,
+    path: String,
+) -> CmdResult<()> {
+    let fs = open_sftp(&sessions, &session_id).await?;
+    let result = fs.mkdir(&path).await.map_err(CommandError::from);
+    fs.close().await;
+    result
+}
+
+#[tauri::command]
+pub async fn sftp_rename(
+    sessions: State<'_, Arc<Sessions>>,
+    session_id: String,
+    from: String,
+    to: String,
+) -> CmdResult<()> {
+    let fs = open_sftp(&sessions, &session_id).await?;
+    let result = fs.rename(&from, &to).await.map_err(CommandError::from);
+    fs.close().await;
+    result
+}
+
+#[tauri::command]
+pub async fn sftp_remove(
+    sessions: State<'_, Arc<Sessions>>,
+    session_id: String,
+    path: String,
+    directory: bool,
+) -> CmdResult<()> {
+    let fs = open_sftp(&sessions, &session_id).await?;
+    let result = fs
+        .remove(&path, directory)
+        .await
+        .map_err(CommandError::from);
+    fs.close().await;
+    result
+}
+
+/// Progress arrives as byte counts on a channel, not as events, so a slow
+/// transfer cannot outrun a slow renderer without the channel applying
+/// backpressure.
+#[tauri::command]
+pub async fn sftp_download(
+    sessions: State<'_, Arc<Sessions>>,
+    session_id: String,
+    remote_path: String,
+    local_path: String,
+    on_progress: Channel<u64>,
+) -> CmdResult<u64> {
+    let local = local_destination(&local_path)?;
+    let fs = open_sftp(&sessions, &session_id).await?;
+    let result = fs
+        .download(&remote_path, &local, &mut |bytes| {
+            let _ = on_progress.send(bytes);
+        })
+        .await;
+    fs.close().await;
+    Ok(result?)
+}
+
+#[tauri::command]
+pub async fn sftp_upload(
+    sessions: State<'_, Arc<Sessions>>,
+    session_id: String,
+    local_path: String,
+    remote_path: String,
+    on_progress: Channel<u64>,
+) -> CmdResult<u64> {
+    let local = local_destination(&local_path)?;
+    let fs = open_sftp(&sessions, &session_id).await?;
+    let result = fs
+        .upload(&local, &remote_path, &mut |bytes| {
+            let _ = on_progress.send(bytes);
+        })
+        .await;
+    fs.close().await;
+    Ok(result?)
+}
+
+/// Local paths come from the native file dialog. They are still checked: an
+/// absolute path with no NUL is the only shape that can be a real file, and a
+/// relative one would resolve against whatever the app's cwd happens to be.
+fn local_destination(path: &str) -> CmdResult<std::path::PathBuf> {
+    if path.contains('\0') || path.trim().is_empty() {
+        return Err(bad_input("path lokal tidak valid"));
+    }
+    let path = std::path::Path::new(path);
+    if !path.is_absolute() {
+        return Err(bad_input("path lokal harus absolut"));
+    }
+    Ok(path.to_path_buf())
 }
 
 #[tauri::command]
@@ -1308,6 +1473,147 @@ mod tests {
             expect_error(connect_ssh(&state, target.id, 80, 24, None, &HashMap::new()).await).await;
         assert_eq!(error.code, "hop_password_required");
         assert_eq!(error.hop.expect("hop must be named").label, "bastion");
+    }
+
+    /// A real SFTP subsystem on a real sshd: mkdir, upload, list, stat, rename,
+    /// download, remove, rmdir. The download is compared byte for byte.
+    #[tokio::test]
+    async fn sftp_round_trips_a_file_against_a_real_server() {
+        let Ok(path) = std::env::var("LINTAS_TEST_SSH_KEY") else {
+            eprintln!("skipping: LINTAS_TEST_SSH_KEY is not set");
+            return;
+        };
+        let Some(port) = env_u16("LINTAS_TEST_SSH_PORT") else {
+            eprintln!("skipping: LINTAS_TEST_SSH_PORT is not set");
+            return;
+        };
+        let user = std::env::var("LINTAS_TEST_SSH_USER").unwrap_or_else(|_| "lintastest".into());
+
+        let state = unlocked(Database::in_memory().await.unwrap());
+        let body = std::fs::read_to_string(&path).unwrap();
+        let key = persist_key(&state, "fixture", keychain::parse(&body, None).unwrap())
+            .await
+            .unwrap();
+        let key_id = KeyId::parse(&key.id).unwrap();
+
+        let mut host = Host::new("sftp-fixture", "127.0.0.1");
+        host.port = port;
+        host.username = Some(user);
+        host.auth_method = AuthMethod::Key;
+        host.key_id = Some(key_id);
+        HostRepo::new(state.db.pool()).upsert(&host).await.unwrap();
+
+        // Trust the host key, then take the connection before the shell does.
+        let error =
+            expect_error(connect_ssh(&state, host.id, 100, 30, None, &HashMap::new()).await).await;
+        assert_eq!(error.code, "host_key_unknown");
+        let presented = error.presented.unwrap();
+        KnownHostRepo::new(state.db.pool())
+            .accept(
+                "127.0.0.1",
+                port,
+                &presented.key_type,
+                &presented.public_key,
+                &presented.sha256,
+            )
+            .await
+            .unwrap();
+
+        let (session, connection) = connect_ssh(&state, host.id, 100, 30, None, &HashMap::new())
+            .await
+            .expect("key auth should connect");
+        session.close().await;
+        let (opener, driver) = lintas_ssh::split_connection(connection);
+        let driver = tokio::spawn(driver);
+
+        let fs = RemoteFs::open(opener.open_subsystem("sftp").await.unwrap())
+            .await
+            .expect("sftp subsystem should start");
+
+        let remote_dir = format!("/tmp/lintas-sftp-{}", uuid::Uuid::now_v7());
+        fs.mkdir(&remote_dir).await.expect("mkdir");
+
+        let payload = b"lintas sftp round trip\n".repeat(512);
+        fs.write(&format!("{remote_dir}/hello.txt"), &payload)
+            .await
+            .expect("write");
+
+        let entries = sftp_entries(&fs, &remote_dir).await.unwrap();
+        let names: Vec<&str> = entries.iter().map(|entry| entry.name.as_str()).collect();
+        assert_eq!(names, vec!["hello.txt"]);
+        assert_eq!(entries[0].size, payload.len() as u64);
+        assert!(matches!(entries[0].kind, lintas_sftp::EntryKind::File));
+
+        fs.rename(
+            &format!("{remote_dir}/hello.txt"),
+            &format!("{remote_dir}/renamed.txt"),
+        )
+        .await
+        .expect("rename");
+        let stat = fs.stat(&format!("{remote_dir}/renamed.txt")).await.unwrap();
+        assert_eq!(stat.size, payload.len() as u64);
+
+        let local_dir = std::env::temp_dir().join(format!("lintas-sftp-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&local_dir).unwrap();
+        let local_file = local_dir.join("renamed.txt");
+        let mut reported = 0u64;
+        let written = fs
+            .download(
+                &format!("{remote_dir}/renamed.txt"),
+                &local_file,
+                &mut |bytes| {
+                    reported = bytes;
+                },
+            )
+            .await
+            .expect("download");
+        assert_eq!(written, payload.len() as u64);
+        assert_eq!(reported, payload.len() as u64);
+        assert_eq!(std::fs::read(&local_file).unwrap(), payload);
+
+        let local_copy = local_dir.join("copy.txt");
+        std::fs::write(&local_copy, b"from the client").unwrap();
+        fs.upload(&local_copy, &format!("{remote_dir}/copy.txt"), &mut |_| {})
+            .await
+            .expect("upload");
+        assert_eq!(
+            fs.read(&format!("{remote_dir}/copy.txt"), 1024)
+                .await
+                .unwrap(),
+            b"from the client"
+        );
+
+        fs.remove(&format!("{remote_dir}/renamed.txt"), false)
+            .await
+            .expect("remove file");
+        fs.remove(&format!("{remote_dir}/copy.txt"), false)
+            .await
+            .expect("remove file");
+        fs.remove(&remote_dir, true).await.expect("rmdir");
+        assert!(matches!(
+            fs.stat(&remote_dir).await,
+            Err(SftpError::NotFound(_))
+        ));
+
+        fs.close().await;
+        let _ = std::fs::remove_dir_all(&local_dir);
+        driver.abort();
+    }
+
+    #[tokio::test]
+    async fn sftp_paths_outside_the_root_are_refused_before_the_server_sees_them() {
+        let state = unlocked(Database::in_memory().await.unwrap());
+        assert!(matches!(
+            lintas_sftp::absolute("/.."),
+            Err(SftpError::PathEscape)
+        ));
+        // The command surface rejects a relative local path outright.
+        assert_eq!(
+            local_destination("relative/file.txt").unwrap_err().code,
+            "bad_input"
+        );
+        assert!(local_destination("/tmp/file.txt").is_ok());
+        let _ = &state;
     }
 
     #[tokio::test]

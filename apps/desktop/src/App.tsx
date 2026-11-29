@@ -26,8 +26,6 @@ function isTyping(target: EventTarget | null): boolean {
 export function App() {
   const status = useStore((state) => state.status);
   const view = useStore((state) => state.view);
-  const tabs = useStore((state) => state.tabs);
-  const activeTabId = useStore((state) => state.activeTabId);
   const paletteOpen = useStore((state) => state.paletteOpen);
   const hostForm = useStore((state) => state.hostForm);
   const lineForm = useStore((state) => state.lineForm);
@@ -35,6 +33,7 @@ export function App() {
   const loadShells = useStore((state) => state.loadShells);
   const togglePalette = useStore((state) => state.togglePalette);
   const lock = useStore((state) => state.lock);
+  const activeTab = useStore((state) => state.tabs.find((tab) => tab.id === state.activeTabId));
 
   useEffect(() => {
     void boot();
@@ -59,6 +58,15 @@ export function App() {
         void lock();
         return;
       }
+      if (command && event.shiftKey && event.key.toLowerCase() === "e") {
+        const state = useStore.getState();
+        const tab = state.tabs.find((row) => row.id === state.activeTabId);
+        if (tab?.kind === "session" && tab.sessionKind === "ssh") {
+          event.preventDefault();
+          state.toggleFiles(tab.id);
+        }
+        return;
+      }
       if (event.key === "/" && !isTyping(event.target)) {
         event.preventDefault();
         document.getElementById("host-search")?.focus();
@@ -68,7 +76,6 @@ export function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, [status, togglePalette, lock]);
 
-  const activeTab = tabs.find((tab) => tab.id === activeTabId);
   const planHostId = activeTab?.kind === "plan" ? activeTab.hostId : undefined;
   const sessionId = activeTab?.kind === "session" ? activeTab.id : null;
 

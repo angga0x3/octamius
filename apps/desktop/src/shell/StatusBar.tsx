@@ -8,6 +8,8 @@ export function StatusBar() {
   const activeTabId = useStore((state) => state.activeTabId);
   const view = useStore((state) => state.view);
   const toast = useStore((state) => state.toast);
+  const filesOpen = useStore((state) => state.filesOpen);
+  const toggleFiles = useStore((state) => state.toggleFiles);
 
   const tab = tabs.find((row) => row.id === activeTabId);
   const host = tab?.kind === "plan" ? hostById(hosts, tab.hostId) : undefined;
@@ -53,6 +55,16 @@ export function StatusBar() {
         </span>
       ) : null}
       <span>{hosts.length} host</span>
+      {tab?.kind === "session" && tab.sessionKind === "ssh" ? (
+        <button
+          aria-pressed={Boolean(filesOpen[tab.id])}
+          style={filesOpen[tab.id] ? { color: "var(--acc)" } : undefined}
+          onClick={() => toggleFiles(tab.id)}
+          title="Panel berkas SFTP (Ctrl Shift E)"
+        >
+          berkas
+        </button>
+      ) : null}
       <button onClick={() => toast("info", "Modul tunnel menyusul di M3.")}>tunnel · M3</button>
       <span>UTF-8</span>
       <span>0.1.0</span>

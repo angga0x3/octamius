@@ -54,6 +54,8 @@ interface AppState {
   theme: string;
   accent: string;
   shells: ShellProfile[];
+  /// Whether the file panel is open, per session tab id.
+  filesOpen: Record<string, boolean>;
   toasts: Toast[];
   busy: boolean;
 
@@ -85,6 +87,7 @@ interface AppState {
   openSessionTab: (hostId: string) => void;
   openLocalTab: (profile: ShellProfile) => void;
   setTabStatus: (id: string, status: SessionStatus) => void;
+  toggleFiles: (id: string, open?: boolean) => void;
   setTheme: (name: string) => void;
   setAccent: (name: string) => void;
   toast: (kind: ToastKind, text: string) => void;
@@ -119,6 +122,7 @@ export const useStore = create<AppState>()((set, get) => ({
   theme: "Ink",
   accent: "lime",
   shells: [],
+  filesOpen: {},
   toasts: [],
   busy: false,
 
@@ -173,6 +177,7 @@ export const useStore = create<AppState>()((set, get) => ({
       paletteOpen: false,
       hostForm: { open: false, hostId: null, prefill: null },
       selectedHostId: null,
+      filesOpen: {},
     });
   },
 
@@ -340,6 +345,12 @@ export const useStore = create<AppState>()((set, get) => ({
   setTabStatus: (id, status) => {
     set((state) => ({
       tabs: state.tabs.map((tab) => (tab.id === id ? { ...tab, status } : tab)),
+    }));
+  },
+
+  toggleFiles: (id, open) => {
+    set((state) => ({
+      filesOpen: { ...state.filesOpen, [id]: open ?? !state.filesOpen[id] },
     }));
   },
 

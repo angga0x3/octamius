@@ -16,6 +16,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 lintas-core = { path = "../../../crates/lintas-core" }
 lintas-pty = { path = "../../../crates/lintas-pty" }
+lintas-sftp = { path = "../../../crates/lintas-sftp" }
 lintas-ssh = { path = "../../../crates/lintas-ssh" }
 lintas-store = { path = "../../../crates/lintas-store" }
 lintas-vault = { path = "../../../crates/lintas-vault" }
@@ -31,6 +32,7 @@ zeroize = "1.8"
 # the key types in the tree.
 ssh-key = { version = "=0.7.0-rc.12", features = ["ed25519", "encryption", "ppk"] }
 getrandom = "0.3"
+tauri-plugin-dialog = "2"
 
 # Standalone package: the workspace excludes it so `cargo test` at the root does
 # not need WebView2 or GTK headers.

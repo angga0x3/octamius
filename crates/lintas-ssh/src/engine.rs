@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -7,7 +8,7 @@ use russh::keys::{HashAlg, PrivateKey, PrivateKeyWithHashAlg, PublicKeyOrCertifi
 use russh::{ChannelMsg, ChannelReadHalf, ChannelWriteHalf, Disconnect, SshId};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
@@ -21,6 +22,12 @@ use crate::{
 /// channel. Jump chains hand one hop's channel stream to the next hop's client.
 trait Transport: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Transport for T {}
+
+/// An owned channel stream, boxed so the concrete russh type stays an
+/// implementation detail. SFTP wraps this.
+pub trait ByteStream: AsyncRead + AsyncWrite + Unpin + Send {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> ByteStream for T {}
+pub type BoxedStream = Box<dyn ByteStream>;
 type BoxedTransport = Box<dyn Transport>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -177,6 +184,50 @@ impl Engine {
     }
 }
 
+/// A cloneable request handle for opening more channels on a live connection.
+///
+/// `russh::client::Handle` is neither `Clone` nor `Sync` (it owns the reply
+/// receiver), so the connection is given exactly one owner: [`split_connection`]
+/// moves it into a driver future and hands back this handle. Anything that needs
+/// a second channel, SFTP today and port forwarding next, goes through here.
+#[derive(Clone)]
+pub struct Opener {
+    tx: mpsc::Sender<OpenRequest>,
+}
+
+struct OpenRequest {
+    name: String,
+    reply: oneshot::Sender<Result<BoxedStream, SshError>>,
+}
+
+impl Opener {
+    pub async fn open_subsystem(&self, name: &str) -> Result<BoxedStream, SshError> {
+        let (reply, answer) = oneshot::channel();
+        self.tx
+            .send(OpenRequest {
+                name: name.to_string(),
+                reply,
+            })
+            .await
+            .map_err(|_| SshError::ChannelClosed)?;
+        answer.await.map_err(|_| SshError::ChannelClosed)?
+    }
+}
+
+/// Takes ownership of the connection and returns the opener plus the future that
+/// must stay alive for the connection's lifetime. Dropping every opener ends it.
+pub fn split_connection(connection: Connection) -> (Opener, impl Future<Output = ()> + Send) {
+    let (tx, mut rx) = mpsc::channel::<OpenRequest>(8);
+    let driver = async move {
+        while let Some(request) = rx.recv().await {
+            let opened = connection.open_subsystem(&request.name).await;
+            let _ = request.reply.send(opened);
+        }
+        connection.close().await;
+    };
+    (Opener { tx }, driver)
+}
+
 /// An authenticated connection to the last hop, able to open channels.
 pub struct Connection {
     handle: Handle<ClientHandler>,
@@ -190,6 +241,13 @@ pub struct Connection {
 impl Connection {
     pub fn terminal_size(&self) -> TerminalSize {
         self.terminal
+    }
+
+    /// Opens a subsystem channel, such as `sftp`, on this connection.
+    pub async fn open_subsystem(&self, name: &str) -> Result<BoxedStream, SshError> {
+        let channel = self.handle.channel_open_session().await?;
+        channel.request_subsystem(true, name).await?;
+        Ok(Box::new(channel.into_stream()))
     }
 
     pub async fn open_shell(&self, size: Option<TerminalSize>) -> Result<Session, SshError> {

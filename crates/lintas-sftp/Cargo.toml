@@ -5,10 +5,13 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "SFTP client contract: entries, transfer jobs, resume bookkeeping"
+description = "SFTP client over an existing SSH connection, with transfer and resume bookkeeping"
 
 [dependencies]
 async-trait.workspace = true
+russh-sftp = "4"
+bytes = "1"
+tokio = { workspace = true, features = ["fs", "io-util"] }
 serde.workspace = true
 thiserror.workspace = true
 uuid.workspace = true
